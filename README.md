@@ -81,4 +81,4 @@ To add plates, slopes or tiles, start with `data/parts.json`. Plates also need a
 
 ## Sources
 
-`LDConfig.ldr` (2024-04-05) comes from the [LDraw parts library](https://www.ldraw.org), CC BY 2.0. Sample meshes: see `backend/pic2brick/data/samples/README.md`. LEGO is a trademark of the LEGO Group, which does not sponsor or endorse this project.
+`LDConfig.ldr` (2024-04-05) is the color file of the [LDraw](https://www.ldraw.org) project, copied from a GitHub mirror. LDraw licenses its parts under CC BY, but this file carries no license line of its own, so check that before you redistribute the app. Sample meshes: see `backend/pic2brick/data/samples/README.md`. LEGO is a trademark of the LEGO Group, which does not sponsor or endorse this project.
