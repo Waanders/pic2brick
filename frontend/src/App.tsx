@@ -1,11 +1,12 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import { ApiError, createJob, fileUrl, getConfig, getJob, getResult, rebuildJob } from "./api";
+import { useEffect, useMemo, useState } from "react";
+import { ApiError, createJob, getConfig, getJob, getResult, rebuildJob } from "./api";
+import { ResultPanel } from "./ResultPanel";
+import { StartScreen } from "./StartScreen";
 import type { Config, Job, Options, Result } from "./types";
 import { ViewerPane } from "./ViewerPane";
 
-const STEPS = ["Photo to 3D shape", "Shape to colored cells", "Cells to bricks"];
+const STEPS = ["Making the 3D shape", "Choosing colors", "Placing bricks"];
 const DEFAULTS: Options = { size: 32, hollow: false, shell: 2, up: "auto", yaw: 0 };
-const UPS: [string, string][] = [["auto", "As delivered"], ["x", "+X"], ["-x", "−X"], ["y", "+Y"], ["-y", "−Y"], ["z", "+Z"], ["-z", "−Z"]];
 const jobInUrl = () => /^#([0-9a-f]{32})$/.exec(location.hash)?.[1] ?? null;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -19,8 +20,7 @@ export function App() {
   const [shown, setShown] = useState<{ id: string; result: Result } | null>(null);
   const [error, setError] = useState("");
   const [sending, setSending] = useState(false);
-  const [dragging, setDragging] = useState(false);
-  const picker = useRef<HTMLInputElement>(null);
+  const [highlight, setHighlight] = useState(false);
 
   useEffect(() => { getConfig().then(setConfig, (e) => setError(e.message)); }, []);
 
@@ -66,21 +66,32 @@ export function App() {
     return () => { stop = true; };
   }, [jobId]);
 
-  const busy = sending || (!!jobId && !error && (!job || job.id !== jobId || job.state === "queued" || job.state === "running" || (job.state === "done" && shown?.id !== jobId)));
+  const current = job?.id === jobId ? job : null;
+  const failed = current?.state === "failed" ? current.error ?? "Something went wrong." : "";
+  const busy = !!jobId && !error && !failed && shown?.id !== jobId;
 
-  async function start(make: () => Promise<{ id: string }>, keepModel = false) {
+  async function start(make: () => Promise<{ id: string }>) {
     setError("");
     setSending(true);
     try {
       const { id } = await make();
-      setJob(null);
-      if (!keepModel) setShown(null);
       setJobId(id);
     } catch (e) {
       setError((e as Error).message);
     } finally {
       setSending(false);
     }
+  }
+
+  function reset() {
+    history.replaceState(null, "", " ");
+    setJobId(null);
+    setJob(null);
+    setShown(null);
+    setPhoto(null);
+    setError("");
+    setHighlight(false);
+    setOptions(DEFAULTS);
   }
 
   function choose(f?: File) {
@@ -98,115 +109,37 @@ export function App() {
   }, [shown]);
 
   const set = (o: Partial<Options>) => setOptions((p) => ({ ...p, ...o }));
-  const meshJob = shown?.id ?? (job?.mesh_ready ? job.id : null);
-  const s = shown?.result.stats;
+  const step = current?.step ?? 1;
+  const working = !!shown || busy;
   return (
-    <div className="app">
-      <aside className="panel controls">
-        <header>
-          <h1>Pic2Brick</h1>
-          <p>Turn a photo into a buildable, LEGO-compatible brick model.</p>
-        </header>
-        {config?.demo && (
-          <p className="notice"><strong>Demo mode.</strong> No 3D service is connected, so your photo is not used. You get a sample model instead.</p>
-        )}
-
-        <div className={`drop${dragging ? " over" : ""}`}
-          onDragOver={(e) => { e.preventDefault(); setDragging(true); }} onDragLeave={() => setDragging(false)}
-          onDrop={(e) => { e.preventDefault(); setDragging(false); choose(e.dataTransfer.files[0]); }}>
-          {preview && <img src={preview} alt="Your photo" />}
-          <button className="quiet" onClick={() => picker.current!.click()}>{photo ? "Choose another photo" : "Choose a photo"}</button>
-          <small>{photo ? photo.name : "Or drop it here. One object, plain background, whole object in view."}</small>
-          <input ref={picker} type="file" accept="image/jpeg,image/png,image/webp" hidden aria-label="Photo"
-            onChange={(e) => { choose(e.target.files?.[0]); e.target.value = ""; }} />
-        </div>
-
-        <fieldset disabled={busy}>
-          <label className="field">
-            <span>Longest side <output>{options.size} studs, {(options.size * 0.8).toFixed(1)} cm</output></span>
-            <input type="range" min={16} max={64} value={options.size} onChange={(e) => set({ size: +e.target.value })} />
-          </label>
-          <label className="check"><input type="checkbox" checked={options.hollow} onChange={(e) => set({ hollow: e.target.checked })} /> Hollow inside, to save bricks</label>
-          {options.hollow && (
-            <label className="field">
-              <span>Wall thickness <output>{options.shell} {options.shell === 1 ? "stud" : "studs"}</output></span>
-              <input type="range" min={1} max={6} value={options.shell} onChange={(e) => set({ shell: +e.target.value })} />
-            </label>
-          )}
-          <button className="primary" disabled={!photo} onClick={() => start(() => createJob({ photo: photo! }, options))}>Make brick model</button>
+    <div className={`app${working ? " working" : ""}`}>
+      <header>
+        <span className="brand">Pic2Brick</span>
+        {working && <button className="btn" onClick={reset}>New model</button>}
+      </header>
+      {working ? (
+        <div className={`workspace${shown ? "" : " alone"}`}>
+          <ViewerPane meshJob={shown?.id ?? (current?.mesh_ready ? current.id : null)} result={shown?.result ?? null} perLayer={perLayer}
+            highlight={highlight}
+            shapeNote={!job || job.source === "sample" ? "" : job.demo ? "This is a sample shape, not your photo."
+              : "Made from your photo. The back is a guess, because one photo cannot show it."}
+            progress={busy && (
+              <div aria-live="polite">
+                <p>{current ? STEPS[step - 1] : "Loading"}<small>Step {step} of {STEPS.length}</small></p>
+                <progress max={1} value={current?.progress ?? 0} aria-label="Progress" />
+                {current?.step === 1 && <small>{current.label}</small>}
+              </div>
+            )} />
           {shown && (
-            <details>
-              <summary>Rebuild this shape with new settings</summary>
-              <p>Uses the 3D shape you already have. Size and hollow above also apply.</p>
-              <label className="row">Side that points up
-                <select value={options.up} onChange={(e) => set({ up: e.target.value })}>{UPS.map(([v, t]) => <option key={v} value={v}>{t}</option>)}</select>
-              </label>
-              <label className="field"><span>Turn <output>{options.yaw}°</output></span>
-                <input type="range" min={-180} max={180} step={5} value={options.yaw} onChange={(e) => set({ yaw: +e.target.value })} />
-              </label>
-              <button className="quiet" onClick={() => start(() => rebuildJob(shown.id, options), true)}>Rebuild</button>
-            </details>
+            <ResultPanel id={shown.id} result={shown.result} options={options} busy={busy || sending} error={error || failed}
+              highlight={highlight} set={set} setHighlight={setHighlight}
+              rebuild={() => start(() => rebuildJob(shown.id, options))} />
           )}
-        </fieldset>
-
-        {busy && (
-          <ol className="steps" aria-live="polite">
-            {STEPS.map((t, i) => {
-              const step = job?.step ?? 1, state = i + 1 < step ? "done" : i + 1 === step ? "now" : "next";
-              return (
-                <li key={t} className={state}>
-                  {t}
-                  {state === "now" && <><progress max={1} value={job?.progress ?? 0} /><small>{sending ? "Uploading" : job?.label ?? "Starting"}</small></>}
-                </li>
-              );
-            })}
-          </ol>
-        )}
-        {(error || (job?.state === "failed" && !busy)) && <p className="error" role="alert">{error || job?.error}</p>}
-
-        {config && (
-          <div className="samples">
-            <span>Try a sample</span>
-            {config.samples.map((n) => (
-              <button key={n} className="quiet" disabled={busy} onClick={() => start(() => createJob({ sample: n }, options))}>{n}</button>
-            ))}
-          </div>
-        )}
-      </aside>
-
-      <ViewerPane meshJob={meshJob} fromPhoto={job?.source === "photo" && !job.demo} result={shown?.result ?? null} perLayer={perLayer} />
-
-      {shown && s && (
-        <aside className="panel results" aria-label="Model details">
-          <dl>
-            <div><dt>Bricks</dt><dd>{s.pieces.toLocaleString("en")}</dd></div>
-            <div><dt>Size</dt><dd>{s.dimensions_cm.width} × {s.dimensions_cm.depth} × {s.dimensions_cm.height} cm<small>width × depth × height, without the top studs</small></dd></div>
-            <div><dt>Connected</dt><dd className={s.single_connected ? "" : "bad"}>{s.single_connected ? "Yes, one piece" : `No, ${s.components} separate pieces`}</dd></div>
-          </dl>
-          <div className="downloads">
-            <a className="button" href={fileUrl(shown.id, "model.ldr")} download>Building file (.ldr)</a>
-            <a className="button" href={fileUrl(shown.id, "parts.csv")} download>Parts list (.csv)</a>
-          </div>
-          {shown.result.warnings.length > 0 && (
-            <details open>
-              <summary>Good to know ({shown.result.warnings.length})</summary>
-              <ul>{shown.result.warnings.map((w) => <li key={w}>{w}</li>)}</ul>
-            </details>
-          )}
-          <p className="fine">The back of the object is a guess, because one photo cannot show it. If the model looks wrong, check “Original 3D shape” first.</p>
-          <h2>Parts</h2>
-          <table>
-            <thead><tr><th>Color and part</th><th>LDraw no.</th><th>Count</th></tr></thead>
-            <tbody>
-              {s.parts.map((p) => (
-                <tr key={`${p.part}-${p.color_code}`}>
-                  <td><i style={{ background: p.hex }} />{p.name}<small>{p.color}{p.any_color > 0 && `, any color works for ${p.any_color}`}</small></td>
-                  <td>{p.part}</td><td>{p.quantity}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </aside>
+        </div>
+      ) : (
+        <StartScreen config={config} photo={photo} preview={preview} options={options} error={error || failed} sending={sending}
+          choose={choose} set={set} make={() => start(() => createJob({ photo: photo! }, options))}
+          trySample={(n) => start(() => createJob({ sample: n }, options))} />
       )}
     </div>
   );

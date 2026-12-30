@@ -1,16 +1,20 @@
-import { useEffect, useRef, useState } from "react";
+import { Minus, Plus, Scan } from "lucide-react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { fileUrl } from "./api";
 import type { Result } from "./types";
+import { Range } from "./ui";
 import { Viewer, type Mode } from "./viewer";
 
-interface Props { meshJob: string | null; fromPhoto: boolean; result: Result | null; perLayer: number[] }
+interface Props {
+  meshJob: string | null; result: Result | null; perLayer: number[]; highlight: boolean;
+  shapeNote: string; progress: ReactNode;
+}
 
-export function ViewerPane({ meshJob, fromPhoto, result, perLayer }: Props) {
+export function ViewerPane({ meshJob, result, perLayer, highlight, shapeNote, progress }: Props) {
   const host = useRef<HTMLDivElement>(null);
   const viewer = useRef<Viewer | null>(null);
   const [mode, setMode] = useState<Mode>("bricks");
   const [layer, setLayer] = useState(1);
-  const [support, setSupport] = useState(false);
   const [problem, setProblem] = useState("");
   const layers = result?.stats.layers ?? 0;
 
@@ -36,42 +40,31 @@ export function ViewerPane({ meshJob, fromPhoto, result, perLayer }: Props) {
 
   useEffect(() => { viewer.current?.setMode(mode); }, [mode]);
   useEffect(() => { viewer.current?.setLayer(layer || Infinity); }, [layer]);
-  useEffect(() => { viewer.current?.setShowSupport(support); }, [support]);
+  useEffect(() => { viewer.current?.setShowSupport(highlight); }, [highlight, result]);
 
-  const hasSupport = result?.bricks.some((b) => b.support) ?? false;
+  const count = perLayer[layer - 1] ?? 0;
   return (
     <section className="viewer" aria-label="3D viewer">
       <div className="canvas" ref={host} />
-      {problem && <p className="viewer-note" role="alert">{problem}</p>}
-      {!meshJob && !result && !problem && (
-        <div className="empty">
-          <h2>Your brick model appears here</h2>
-          <p>Choose a photo on the left, or try a sample to see how it works.</p>
-        </div>
-      )}
-      {!result && meshJob && <p className="viewer-note">{fromPhoto ? "This is the 3D shape made from your photo." : "This is the sample 3D shape."} The bricks are being placed now.</p>}
+      {problem && <p className="viewer-problem" role="alert">{problem}</p>}
       {result && (
         <>
-          <div className="top-bar">
-            <div className="segmented" role="group" aria-label="What to show">
-              <button aria-pressed={mode === "bricks"} onClick={() => setMode("bricks")}>Bricks</button>
-              <button aria-pressed={mode === "mesh"} onClick={() => setMode("mesh")}>Original 3D shape</button>
-            </div>
-            <button className="quiet" onClick={() => viewer.current?.resetView()}>Reset view</button>
-            {hasSupport && mode === "bricks" && (
-              <label className="check chip"><input type="checkbox" checked={support} onChange={(e) => setSupport(e.target.checked)} /> Highlight supports</label>
-            )}
+          <div className="tabs" role="group" aria-label="What to show">
+            <button aria-pressed={mode === "bricks"} onClick={() => setMode("bricks")}>Bricks</button>
+            <button aria-pressed={mode === "mesh"} onClick={() => setMode("mesh")}>3D shape</button>
           </div>
-          {mode === "bricks" && (
-            <div className="layer-bar">
-              <button aria-label="One layer down" disabled={layer <= 1} onClick={() => setLayer(layer - 1)}>−</button>
-              <input type="range" min={1} max={layers} value={layer} aria-label="Layers shown" onChange={(e) => setLayer(+e.target.value)} />
-              <button aria-label="One layer up" disabled={layer >= layers} onClick={() => setLayer(layer + 1)}>+</button>
-              <output>Layer {layer} of {layers}<small>{perLayer[layer - 1] ?? 0} {perLayer[layer - 1] === 1 ? "brick" : "bricks"} in this layer</small></output>
-            </div>
-          )}
+          <button className="btn icon reset" aria-label="Reset view" title="Reset view" onClick={() => viewer.current?.resetView()}><Scan size={16} aria-hidden /></button>
         </>
       )}
+      {progress ? <div className={`float progress-card${meshJob ? "" : " center"}`}>{progress}</div>
+        : result && mode === "bricks" ? (
+          <div className="float layers">
+            <button className="btn icon ghost" aria-label="One layer down" disabled={layer <= 1} onClick={() => setLayer(layer - 1)}><Minus size={16} aria-hidden /></button>
+            <Range label="Layers shown" min={1} max={layers} value={layer} onChange={setLayer} />
+            <button className="btn icon ghost" aria-label="One layer up" disabled={layer >= layers} onClick={() => setLayer(layer + 1)}><Plus size={16} aria-hidden /></button>
+            <output>Layer {layer} of {layers}<small>{count} {count === 1 ? "brick" : "bricks"}</small></output>
+          </div>
+        ) : result && shapeNote ? <p className="float shape-note">{shapeNote}</p> : null}
     </section>
   );
 }

@@ -2,9 +2,10 @@ import type { Brick, Result } from "./types";
 
 /** Bricks of one footprint, ordered by layer, so "show up to layer n" is just a draw count. */
 export interface Batch { w: number; d: number; bricks: Brick[]; upTo: number[] }
-/** Stud positions as flat [x, y, z, color, ...] with the running count per layer. */
+/** Stud positions as flat [x, y, z, index in `bricks`, ...] with the running count per layer. */
 export interface Studs { data: Int32Array; upTo: number[] }
 export interface BrickLayout {
+  bricks: Brick[]; // by layer
   batches: Batch[];
   open: Studs;     // studs nothing sits on: visible as soon as their layer is
   covered: Studs;  // studs under another brick: only drawn while their layer is the top one
@@ -31,10 +32,10 @@ export function layOut(r: Pick<Result, "shape" | "bricks">): BrickLayout {
     for (let x = b.x; x < b.x + b.w; x++) for (let y = b.y; y < b.y + b.d; y++) filled[at(x, y, b.z)] = 1;
   }
   const open: number[] = [], covered: number[] = [];
-  for (const b of sorted)
+  for (const [i, b] of sorted.entries())
     for (let x = b.x; x < b.x + b.w; x++)
       for (let y = b.y; y < b.y + b.d; y++)
-        (b.z + 1 < nz && filled[at(x, y, b.z + 1)] ? covered : open).push(x, y, b.z, b.color);
+        (b.z + 1 < nz && filled[at(x, y, b.z + 1)] ? covered : open).push(x, y, b.z, i);
   const studs = (a: number[]): Studs => ({
     data: Int32Array.from(a),
     upTo: running(nz, a.filter((_, i) => i % 4 === 2)),
@@ -42,6 +43,7 @@ export function layOut(r: Pick<Result, "shape" | "bricks">): BrickLayout {
   const perLayer = new Array<number>(nz).fill(0);
   for (const b of sorted) perLayer[b.z]++;
   return {
+    bricks: sorted,
     batches: [...groups.values()].map((bricks) => ({
       w: bricks[0].w, d: bricks[0].d, bricks, upTo: running(nz, bricks.map((b) => b.z)),
     })),

@@ -13,5 +13,6 @@ test("counts per layer and which studs are covered", () => {
   expect(big.upTo).toEqual([1, 1, 2]);
   expect(l.open.upTo).toEqual([4, 4, 12]);
   expect(l.covered.upTo).toEqual([4, 8, 8]);
+  expect([...l.open.data.slice(0, 4)]).toEqual([2, 0, 0, 0]);
   expect((l.open.data.length + l.covered.data.length) / 4).toBe(20);
 });

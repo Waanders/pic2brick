@@ -17,7 +17,8 @@ export interface Result {
     pieces: number; layers: number;
     dimensions_cm: { width: number; depth: number; height: number };
     parts: PartRow[];
-    single_connected: boolean; components: number;
+    single_connected: boolean; components: number; stable: boolean;
+    repair: { weak_after: number };
   };
 }
 export interface Job {

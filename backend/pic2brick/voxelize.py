@@ -119,8 +119,6 @@ def _rescue_thin(filled: np.ndarray, frac: np.ndarray) -> np.ndarray:
     """Put back features thinner than about half a cell (legs, antennas, sheets)."""
     cand = (frac >= 0.06) & ~filled
     far = cand & ~ndimage.binary_dilation(filled, FULL) if filled.any() else cand
-    if not far.any():
-        return filled
     # Keep only the cells that carry the feature, not its blurred edge.
     peak = np.zeros_like(frac)
     for ax in range(3):
@@ -130,35 +128,54 @@ def _rescue_thin(filled: np.ndarray, frac: np.ndarray) -> np.ndarray:
             edge[ax] = 0 if d == 1 else -1
             s[tuple(edge)] = 0
             peak = np.maximum(peak, s)
-    core = far & (frac >= 0.75 * peak)
-    out = filled | core
-    # Reconnect each rescued piece to the body through candidate cells.
-    lab, n = ndimage.label(core, SIX)
-    for i in range(1, n + 1):
-        src = np.argwhere(lab == i)
-        goal = out & (lab != i)
-        dist = {tuple(c): 0.0 for c in src}
-        prev, heap = {}, [(0.0, tuple(c)) for c in src]
-        heapq.heapify(heap)
-        while heap:
-            dcur, c = heapq.heappop(heap)
-            if dcur > dist[c]:
+    out = filled | (far & (frac >= 0.75 * peak))
+    # Reconnect every loose piece to the rest through candidate cells, smallest first.
+    # This also catches a ball on a thin rod, where the ball is filled but the rod is not.
+    stuck: set[tuple] = set()
+    while True:
+        lab, n = ndimage.label(out, SIX)
+        if n < 2:
+            return out
+        sizes = np.bincount(lab.ravel())[1:]
+        first = ndimage.find_objects(lab)
+        for i in (np.argsort(sizes, kind="stable")[:-1] + 1).tolist():
+            key = (int(sizes[i - 1]), *(x.start for x in first[i - 1]))
+            if key in stuck:
                 continue
-            if goal[c]:
-                while c in prev:
-                    out[c] = True
-                    c = prev[c]
+            path = _path_through(np.argwhere(lab == i), out & (lab != i), cand, frac)
+            if path:
+                out[tuple(np.array(path).T)] = True
                 break
-            for ax in range(3):
-                for s in (1, -1):
-                    m = list(c); m[ax] += s; m = tuple(m)
-                    if not 0 <= m[ax] < filled.shape[ax] or not (cand[m] or goal[m]):
-                        continue
-                    nd = dcur + 1.0 + (0 if goal[m] else 1 - frac[m])
-                    if nd < dist.get(m, 1e18):
-                        dist[m] = nd; prev[m] = c
-                        heapq.heappush(heap, (nd, m))
-    return out
+            stuck.add(key)
+        else:
+            return out
+
+
+def _path_through(src: np.ndarray, goal: np.ndarray, cand: np.ndarray, frac: np.ndarray) -> list[tuple] | None:
+    """Cheapest path of candidate cells from src to goal, preferring cells the mesh fills more."""
+    dist = {tuple(c): 0.0 for c in src.tolist()}
+    prev, heap = {}, [(0.0, c) for c in dist]
+    heapq.heapify(heap)
+    while heap:
+        dcur, c = heapq.heappop(heap)
+        if dcur > dist[c]:
+            continue
+        if goal[c]:
+            path = []
+            while c in prev:
+                path.append(c)
+                c = prev[c]
+            return path
+        for ax in range(3):
+            for s in (1, -1):
+                m = list(c); m[ax] += s; m = tuple(m)
+                if not 0 <= m[ax] < cand.shape[ax] or not (cand[m] or goal[m]):
+                    continue
+                nd = dcur + 1.0 + (0 if goal[m] else 1 - float(frac[m]))
+                if nd < dist.get(m, 1e18):
+                    dist[m] = nd; prev[m] = c
+                    heapq.heappush(heap, (nd, m))
+    return None
 
 
 def exposed_cells(filled: np.ndarray) -> np.ndarray:

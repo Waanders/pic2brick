@@ -3,7 +3,7 @@ import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { RoundedBoxGeometry } from "three/examples/jsm/geometries/RoundedBoxGeometry.js";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { layOut, type BrickLayout, type Studs } from "./brickLayout";
-import type { Result } from "./types";
+import type { Brick, Result } from "./types";
 
 const H = 9.6 / 8;           // brick height in studs
 const GAP = 0.02;            // visible joint between bricks
@@ -53,12 +53,12 @@ export class Viewer {
     this.renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
     this.renderer.shadowMap.enabled = true;
     host.appendChild(this.renderer.domElement);
-    this.scene.background = new THREE.Color("#e4e8ec");
+    this.scene.background = new THREE.Color("#f5f5f5");
     this.scene.add(new THREE.HemisphereLight("#ffffff", "#b9c0c8", 1.9), this.sun, this.sun.target);
     this.sun.castShadow = true;
     this.sun.shadow.mapSize.set(2048, 2048);
     this.sun.shadow.normalBias = 0.05;
-    this.floor = new THREE.Mesh(new THREE.CircleGeometry(1, 64), new THREE.ShadowMaterial({ opacity: 0.16 }));
+    this.floor = new THREE.Mesh(new THREE.CircleGeometry(1, 64), new THREE.ShadowMaterial({ opacity: 0.1 }));
     this.floor.rotation.x = -Math.PI / 2;
     this.floor.position.y = -0.01;
     this.floor.receiveShadow = true;
@@ -87,8 +87,8 @@ export class Viewer {
 
   private frame([nx, ny, nz]: number[]) {
     const size = new THREE.Vector3(nx, nz * H, ny), r = size.length() / 2;
-    this.controls.target.set(0, size.y / 2, 0);
-    const dist = (r / Math.sin((this.camera.fov / 2) * (Math.PI / 180))) * 1.08;
+    this.controls.target.set(0, size.y / 2 - r * 0.12, 0); // a little high, the layer bar is below
+    const dist = (r / Math.sin((this.camera.fov / 2) * (Math.PI / 180))) * 1.15;
     this.camera.position.set(0.62, 0.42, 0.78).normalize().multiplyScalar(dist).add(this.controls.target);
     this.camera.near = dist / 100;
     this.camera.far = dist * 10;
@@ -151,15 +151,20 @@ export class Viewer {
     this.apply();
   }
 
+  private colors() {
+    const map = new Map(this.bricks!.result.colors.map((c) => [c.code, new THREE.Color(c.hex)]));
+    return (b: Brick) => (this.showSupport && b.support ? SUPPORT : map.get(b.color)!);
+  }
+
   private paint() {
     if (!this.bricks) return;
-    const { layout, meshes, open, result } = this.bricks;
-    const colors = new Map(result.colors.map((c) => [c.code, new THREE.Color(c.hex)]));
+    const { layout, meshes, open } = this.bricks;
+    const color = this.colors();
     layout.batches.forEach((b, k) => {
-      b.bricks.forEach((br, i) => meshes[k].setColorAt(i, this.showSupport && br.support ? SUPPORT : colors.get(br.color)!));
+      b.bricks.forEach((br, i) => meshes[k].setColorAt(i, color(br)));
       meshes[k].instanceColor!.needsUpdate = true;
     });
-    for (let i = 0; i < layout.open.data.length / 4; i++) open.setColorAt(i, colors.get(layout.open.data[4 * i + 3])!);
+    for (let i = 0; i < layout.open.data.length / 4; i++) open.setColorAt(i, color(layout.bricks[layout.open.data[4 * i + 3]]));
     if (open.instanceColor) open.instanceColor.needsUpdate = true;
   }
 
@@ -214,11 +219,11 @@ export class Viewer {
       // The current top layer shows all of its studs, also those the next layer will cover.
       const from = layout.covered.upTo[z - 1] ?? 0, to = layout.covered.upTo[z], s = layout.covered.data;
       const world = gridToWorld(result.shape), p = new THREE.Vector3(), m = new THREE.Matrix4();
-      const colors = new Map(result.colors.map((c) => [c.code, new THREE.Color(c.hex)]));
+      const color = this.colors();
       for (let i = from; i < to; i++) {
         p.set(s[4 * i] + 0.5, s[4 * i + 1] + 0.5, s[4 * i + 2] + 1).applyMatrix4(world);
         top.setMatrixAt(i - from, m.makeTranslation(p));
-        top.setColorAt(i - from, colors.get(s[4 * i + 3])!);
+        top.setColorAt(i - from, color(layout.bricks[s[4 * i + 3]]));
       }
       top.count = to - from;
       top.instanceMatrix.needsUpdate = true;

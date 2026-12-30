@@ -1,3 +1,5 @@
+from importlib import resources
+
 import numpy as np
 import pytest
 import trimesh
@@ -107,6 +109,14 @@ def test_thin_pole_is_kept_and_attached():
     v = voxelize(from_trimesh(trimesh.util.concatenate([body, pole])), 20, PAL)
     assert v.filled[..., -2].sum() in (1, 2)
     assert ndimage.label(v.filled)[1] == 1
+
+
+@pytest.mark.parametrize("size", range(16, 65, 4))
+def test_robot_keeps_its_antenna_at_every_size(size):
+    """The ball on top is thick enough to fill cells, the rod below it is not."""
+    v = voxelize(load_mesh(str(resources.files("pic2brick") / "data/samples/robot.glb")), size, PAL)
+    assert v.filled.shape[2] >= size * 8 / 9.6 - 1
+    assert ndimage.label(v.filled)[1] == 1 and not v.warnings
 
 
 def test_transform_maps_mesh_to_grid():

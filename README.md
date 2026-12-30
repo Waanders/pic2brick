@@ -73,10 +73,10 @@ To add plates, slopes or tiles, start with `data/parts.json`. Plates also need a
 
 ## Limits
 
-- **The back is a guess.** One photo cannot show it. Check "Original 3D shape" before blaming the bricks.
+- **The back is a guess.** One photo cannot show it. Check the "3D shape" tab before blaming the bricks.
 - **Connected is not the same as strong.** Connections are counted in shared studs. Weak joints and tipping are flagged by simple rules, not a strength calculation.
 - **Some colors may not exist for some parts.** LDraw has no availability data. The default color list is a judgment of what is still commonly sold (`COMMON_CODES` in `palette.py`).
-- **Building order.** A brick with nothing underneath has to be clipped to the layer above first. The model page says how many there are.
+- **Building order.** A brick with nothing underneath has to be clipped to the layer above first. The building notes say how many there are.
 - **Changes to the shape.** To hold a model together, some cells may be recolored and some bricks added. Both are always reported.
 
 ## Sources
