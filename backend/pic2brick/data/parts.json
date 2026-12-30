@@ -1,0 +1,21 @@
+{
+  "source": "LDraw parts library. Verify with scripts/verify_ldraw_parts.py",
+  "families": {
+    "brick": {
+      "height_ldu": 24,
+      "parts": [
+        {"size": [1, 1], "ldraw": "3005", "name": "Brick 1 x 1"},
+        {"size": [1, 2], "ldraw": "3004", "name": "Brick 1 x 2"},
+        {"size": [1, 3], "ldraw": "3622", "name": "Brick 1 x 3"},
+        {"size": [1, 4], "ldraw": "3010", "name": "Brick 1 x 4"},
+        {"size": [1, 6], "ldraw": "3009", "name": "Brick 1 x 6"},
+        {"size": [1, 8], "ldraw": "3008", "name": "Brick 1 x 8"},
+        {"size": [2, 2], "ldraw": "3003", "name": "Brick 2 x 2"},
+        {"size": [2, 3], "ldraw": "3002", "name": "Brick 2 x 3"},
+        {"size": [2, 4], "ldraw": "3001", "name": "Brick 2 x 4"},
+        {"size": [2, 6], "ldraw": "2456", "name": "Brick 2 x 6"},
+        {"size": [2, 8], "ldraw": "3007", "name": "Brick 2 x 8"}
+      ]
+    }
+  }
+}
