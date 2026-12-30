@@ -1,7 +1,8 @@
 import type { Config, Job, Options, Result } from "./types";
 
 export class ApiError extends Error {
-  constructor(message: string, readonly status: number) { super(message); }
+  readonly status: number;
+  constructor(message: string, status: number) { super(message); this.status = status; }
 }
 
 async function call<T>(url: string, init?: RequestInit): Promise<T> {

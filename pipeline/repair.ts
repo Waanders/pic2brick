@@ -7,7 +7,7 @@
  *   3. add support bricks through empty space, from below or above if possible.
  * Everything that changed the look, and everything that failed, is reported.
  */
-import { components, type WeakJoint, weakJoints } from "./connectivity.ts";
+import { components, largerThan, type WeakJoint, weakJoints } from "./connectivity.ts";
 import { coords, inside, type Mask, MinHeap, SIDES } from "./grid.ts";
 import { type Brick, type Layout, random, type Swap } from "./layout.ts";
 import { BEAM_LENGTHS, FOOTPRINTS } from "./parts.ts";
@@ -41,6 +41,13 @@ export class Repairer {
 
   private eachCell(b: Brick, fn: (i: number) => void) {
     for (let y = b.y; y < b.y + b.d; y++) for (let x = b.x; x < b.x + b.w; x++) fn(this.lay.at(x, y, b.z));
+  }
+
+  /** Did the last change attach this group to something, without breaking anything else off? */
+  private joined(group: Set<number>, before: number): () => boolean {
+    const { lay } = this, bricks = [...group].map((id) => lay.bricks.get(id)!), [b] = bricks;
+    const start = lay.at(b.x, b.y, b.z), cells = bricks.reduce((s, b) => s + b.w * b.d, 0);
+    return () => largerThan(lay, start, cells) && components(lay).n < before;
   }
 
   // -- bridging inside the model ---------------------------------------------------
@@ -149,9 +156,9 @@ export class Repairer {
 
   /**
    * Cheapest route through empty cells that starts and ends with a vertical contact.
-   * With sideways it starts and ends next to a brick instead.
+   * With sideways it starts and ends next to a brick instead. sideStep is the cost of a step to the side.
    */
-  private supportPath(group: Set<number>, sideways = false): Cell[] | null {
+  private supportPath(group: Set<number>, sideways = false, sideStep = 1.6): Cell[] | null {
     const { ids, dims } = this.lay;
     const contacts: Cell[] = sideways ? SIDES.map(([x, y]): Cell => [x, y, 0]) : [[0, 0, 1], [0, 0, -1]];
     const touches = (i: number, mine: boolean, dirs = contacts) => {
@@ -170,7 +177,7 @@ export class Repairer {
         dist.set(i, cost);
         heap.push(cost, i);
       }
-    const moves: [Cell, number][] = [[[0, 0, -1], 1], [[0, 0, 1], 1.2], ...SIDES.map(([x, y]): [Cell, number] => [[x, y, 0], 1.6])];
+    const moves: [Cell, number][] = [[[0, 0, -1], 1], [[0, 0, 1], 1.2], ...SIDES.map(([x, y]): [Cell, number] => [[x, y, 0], sideStep])];
     while (heap.size) {
       const [dc, i] = heap.pop();
       if (dc > dist.get(i)!) continue;
@@ -245,19 +252,22 @@ export class Repairer {
     return out;
   }
 
+  /** Try the cheapest route first, then one that mostly goes straight up or down, which needs no joints. */
   private trySupport(group: Set<number>, accept: () => boolean, maxCells = Infinity): boolean {
-    const { lay } = this, path = this.supportPath(group);
-    if (!path || path.length > maxCells) return false;
-    // Match the color of the part being supported.
-    const [x, y, z] = path[0];
-    const color = [z + 1, z - 1].filter((k) => k >= 0 && k < lay.dims[2])
-      .map((k) => lay.bricks.get(lay.ids[lay.at(x, y, k)])?.color ?? FREE).find((c) => c >= 0) ?? FREE;
-    const bricks = this.pathBricks(path, color);
-    if (!bricks) return false;
-    const token = lay.swap([], bricks);
-    if (!accept()) { lay.undo(token); return false; }
-    for (const b of bricks) this.eachCell(b, (i) => { lay.req[i] = color; this.support[i] = 1; });
-    return true;
+    return [1.6, 12].some((sideStep) => {
+      const { lay } = this, path = this.supportPath(group, false, sideStep);
+      if (!path || path.length > maxCells) return false;
+      // Match the color of the part being supported.
+      const [x, y, z] = path[0];
+      const color = [z + 1, z - 1].filter((k) => k >= 0 && k < lay.dims[2])
+        .map((k) => lay.bricks.get(lay.ids[lay.at(x, y, k)])?.color ?? FREE).find((c) => c >= 0) ?? FREE;
+      const bricks = this.pathBricks(path, color);
+      if (!bricks) return false;
+      const token = lay.swap([], bricks);
+      if (!accept()) { lay.undo(token); return false; }
+      for (const b of bricks) this.eachCell(b, (i) => { lay.req[i] = color; this.support[i] = 1; });
+      return true;
+    });
   }
 
   /** Last resort: a two-layer beam between side faces, locked in by re-tiling both ends. */
@@ -269,7 +279,7 @@ export class Repairer {
       cs.every((c) => inside(dims, ...c) && (lay.ids[lay.at(...c)] < 0 || cells.has(lay.at(...c)))));
     if (!second) return false;
     for (const c of second) cells.add(lay.at(...c));
-    const saved = { ids: lay.ids.slice(), bricks: new Map(lay.bricks), req: lay.req.slice(), support: this.support.slice(), retiled: this.report.retiled };
+    const saved = { ids: lay.ids.slice(), bricks: new Map(lay.bricks), req: lay.req.slice(), support: this.support.slice(), retiled: this.report.retiled, nextId: lay.nextId };
     for (const i of cells) { lay.req[i] = FREE; this.support[i] = 1; }
     const area = dims[0] * dims[1];
     for (const z of [...new Set([...cells].map((i) => Math.floor(i / area)))].sort((a, b) => a - b)) {
@@ -283,10 +293,11 @@ export class Repairer {
       const members = Array.from({ length: n }, () => new Set<number>());
       of.forEach((c, id) => { if (c >= 0) members[c].add(id); });
       const touched = [...new Set([...cells].map((i) => of[lay.ids[i]]))].sort((a, b) => members[a].size - members[b].size || a - b);
-      if (!touched.some((c) => this.tryBridge(members[c], () => components(lay).n < n, 60, 16, 3))) break;
+      if (!touched.some((c) => this.tryBridge(members[c], this.joined(members[c], n), 60, 16, 3))) break;
     }
     lay.ids = saved.ids;
     lay.bricks = saved.bricks;
+    lay.nextId = saved.nextId;
     lay.req.set(saved.req);
     this.support.set(saved.support);
     this.report.retiled = saved.retiled;
@@ -312,10 +323,11 @@ export class Repairer {
       return { main: groups[0], loose: groups.slice(1).sort((a, b) => a.cells - b.cells) };
     };
     while (n > 1) {
-      const before = n, accept = () => components(lay).n < before;
+      const before = n;
       const fixed = grouped().loose.some(({ members }) => {
         const key = [...members].join();
         if (failed.has(key)) return false;
+        const accept = this.joined(members, before);
         if (this.tryBridge(members, accept, 200, 16, 5) || this.trySupport(members, accept) || this.tryBeam(members, before)) return true;
         failed.add(key);
         return false;

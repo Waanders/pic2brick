@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { layOut } from "./brickLayout";
+import { layOut } from "./brickLayout.ts";
 
 const brick = (x: number, y: number, z: number, w: number, d: number) =>
   ({ x, y, z, w, d, part: "", color: 4, interior: false, support: false });

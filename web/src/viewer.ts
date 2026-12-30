@@ -13,7 +13,7 @@ const SUPPORT = new THREE.Color("#ff00c8");
 export type Mode = "bricks" | "mesh";
 
 /** Grid cells (x, y, z up) to three.js (y up), centered on the floor. A pure rotation, never a mirror. */
-function gridToWorld([nx, ny]: number[]): THREE.Matrix4 {
+function gridToWorld([nx, ny]: readonly number[]): THREE.Matrix4 {
   return new THREE.Matrix4().set(1, 0, 0, -nx / 2, 0, 0, H, 0, 0, -1, 0, ny / 2, 0, 0, 0, 1);
 }
 
@@ -85,7 +85,7 @@ export class Viewer {
     });
   };
 
-  private frame([nx, ny, nz]: number[]) {
+  private frame([nx, ny, nz]: readonly number[]) {
     const size = new THREE.Vector3(nx, nz * H, ny), r = size.length() / 2;
     this.controls.target.set(0, size.y / 2 - r * 0.12, 0); // a little high, the layer bar is below
     const dist = (r / Math.sin((this.camera.fov / 2) * (Math.PI / 180))) * 1.15;

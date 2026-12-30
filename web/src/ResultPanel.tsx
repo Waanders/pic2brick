@@ -4,7 +4,7 @@ import { SizeFields } from "./SizeFields";
 import type { Options, Result } from "./types";
 import { Section, Slider, Switch } from "./ui";
 
-const UPS: [string, string][] = [["auto", "As delivered"], ["x", "+X"], ["-x", "−X"], ["y", "+Y"], ["-y", "−Y"], ["z", "+Z"], ["-z", "−Z"]];
+const UPS: [Options["up"], string][] = [["auto", "As delivered"], ["x", "+X"], ["-x", "−X"], ["y", "+Y"], ["-y", "−Y"], ["z", "+Z"], ["-z", "−Z"]];
 
 interface Props {
   id: string; result: Result; options: Options; busy: boolean; error: string; highlight: boolean;
@@ -52,7 +52,7 @@ export function ResultPanel({ id, result, options, busy, error, highlight, set, 
             <SizeFields options={options} set={set} />
             <Slider label="Turn" text={`${options.yaw}°`} min={-180} max={180} step={5} value={options.yaw} onChange={(yaw) => set({ yaw })} />
             <label className="select">Side that points up
-              <select value={options.up} onChange={(e) => set({ up: e.target.value })}>{UPS.map(([v, t]) => <option key={v} value={v}>{t}</option>)}</select>
+              <select value={options.up} onChange={(e) => set({ up: e.target.value as Options["up"] })}>{UPS.map(([v, t]) => <option key={v} value={v}>{t}</option>)}</select>
             </label>
             <button className="btn large" onClick={rebuild}>Rebuild</button>
             <small>Keeps the same 3D shape, so it costs nothing.</small>

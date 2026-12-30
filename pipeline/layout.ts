@@ -73,8 +73,10 @@ export class Layout {
     }
     return { old, added };
   }
+  /** Undo swaps in reverse order. Ids are given out again, so that they stay small. */
   undo({ old, added }: Swap) {
     for (const id of added) this.drop(id);
+    if (added.length && added.at(-1) === this.nextId - 1) this.nextId = added[0];
     for (const [id, b] of old) { this.bricks.set(id, b); this.stamp(b, id); }
   }
 

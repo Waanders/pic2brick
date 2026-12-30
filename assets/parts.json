@@ -1,5 +1,5 @@
 {
-  "source": "LDraw parts library. Verify with scripts/verify_ldraw_parts.py",
+  "source": "LDraw parts library. Verify with npm run verify-parts",
   "families": {
     "brick": {
       "height_ldu": 24,

@@ -6,22 +6,12 @@ import { at, coords, count, type Dims } from "./grid.ts";
 import { hollow } from "./hollow.ts";
 import { build } from "./layout.ts";
 import type { Matrix, Mesh } from "./mesh.ts";
-import { INTERIOR_CODE, loadPalette, type PaletteName, SOLID } from "./palette.ts";
+import { DEFAULTS, type Options } from "./options.ts";
+import { INTERIOR_CODE, loadPalette, SOLID } from "./palette.ts";
 import { partFor } from "./parts.ts";
 import { plural, Repairer, type RepairReport } from "./repair.ts";
 import { BRICK_MM, STUD_MM } from "./units.ts";
-import { FREE, type Up, voxelize, type VoxelModel } from "./voxelize.ts";
-
-export interface Options {
-  size: number;     // longest side in studs
-  hollow: boolean;
-  shell: number;    // shell thickness in cells
-  up: Up;
-  yaw: number;      // degrees around the vertical axis
-  palette: PaletteName;
-  seed: number;
-}
-export const DEFAULTS: Options = { size: 32, hollow: false, shell: 2, up: "auto", yaw: 0, palette: "common", seed: 0 };
+import { FREE, voxelize, type VoxelModel } from "./voxelize.ts";
 
 export interface ResultBrick {
   x: number; y: number; z: number; w: number; d: number;

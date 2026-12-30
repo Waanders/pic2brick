@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { DEFAULTS } from "../../pipeline/options.ts";
 import { ApiError, createJob, getConfig, getJob, getResult, rebuildJob } from "./api";
 import { ResultPanel } from "./ResultPanel";
 import { StartScreen } from "./StartScreen";
@@ -6,7 +7,6 @@ import type { Config, Job, Options, Result } from "./types";
 import { ViewerPane } from "./ViewerPane";
 
 const STEPS = ["Making the 3D shape", "Choosing colors", "Placing bricks"];
-const DEFAULTS: Options = { size: 32, hollow: false, shell: 2, up: "auto", yaw: 0 };
 const jobInUrl = () => /^#([0-9a-f]{32})$/.exec(location.hash)?.[1] ?? null;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 

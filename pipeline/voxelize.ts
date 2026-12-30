@@ -17,8 +17,9 @@ const SUB = 4;
 /** Special values in a color grid: no cell here, or a hidden cell that may have any color. */
 export const EMPTY = -1, FREE = -2;
 
-export type Up = "auto" | "x" | "-x" | "y" | "-y" | "z" | "-z";
-const UPS: Record<Exclude<Up, "auto">, Matrix> = { // rotation that brings the named axis to +Z
+export const UPS = ["auto", "x", "-x", "y", "-y", "z", "-z"] as const;
+export type Up = (typeof UPS)[number];
+const TO_Z: Record<Exclude<Up, "auto">, Matrix> = { // rotation that brings the named axis to +Z
   z: [[1, 0, 0], [0, 1, 0], [0, 0, 1]], "-z": [[1, 0, 0], [0, -1, 0], [0, 0, -1]],
   y: [[1, 0, 0], [0, 0, -1], [0, 1, 0]], "-y": [[1, 0, 0], [0, 0, 1], [0, -1, 0]],
   x: [[0, 0, -1], [0, 1, 0], [1, 0, 0]], "-x": [[0, 0, 1], [0, 1, 0], [-1, 0, 0]],
@@ -282,7 +283,7 @@ export interface VoxelOptions { up?: Up; yaw?: number }
 export function voxelize(mesh: Mesh, size: number, palette: Palette, { up = "auto", yaw = 0 }: VoxelOptions = {}): VoxelModel {
   if (!(size >= 4 && size <= 96)) throw new PipelineError("Target size must be between 4 and 96 studs.");
   const warnings: string[] = [];
-  const turn = UPS[up === "auto" ? (mesh.yUp ? "y" : "z") : up]; // glTF defines +Y as up
+  const turn = TO_Z[up === "auto" ? (mesh.yUp ? "y" : "z") : up]; // glTF defines +Y as up
   const a = (yaw * Math.PI) / 180;
   const r = multiply([[Math.cos(a), -Math.sin(a), 0], [Math.sin(a), Math.cos(a), 0], [0, 0, 1]], turn);
   const R: Matrix = [...r.map((row) => [...row, 0]), [0, 0, 0, 1]];

@@ -26,6 +26,23 @@ export function components(lay: Layout): { of: Int32Array; n: number } {
   return { of, n };
 }
 
+/** Does the group of the brick in this cell cover more than `cells` cells? Much faster than components() for small groups. */
+export function largerThan(lay: Layout, cell: number, cells: number): boolean {
+  const { ids, dims, bricks } = lay, s = dims[0] * dims[1], seen = new Set([ids[cell]]);
+  let n = 0;
+  for (const id of seen) { // a Set also visits what is added while looping
+    const b = bricks.get(id)!;
+    if ((n += b.w * b.d) > cells) return true;
+    for (let y = b.y; y < b.y + b.d; y++)
+      for (let x = b.x; x < b.x + b.w; x++) {
+        const i = lay.at(x, y, b.z);
+        if (i >= s && ids[i - s] >= 0) seen.add(ids[i - s]);
+        if (i + s < ids.length && ids[i + s] >= 0) seen.add(ids[i + s]);
+      }
+  }
+  return false;
+}
+
 /** Removing the contact between bricks a and b would detach `cells` cells: the bricks in `side`. */
 export interface WeakJoint { a: number; b: number; studs: number; cells: number; side: number[] }
 

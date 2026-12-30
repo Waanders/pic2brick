@@ -6,9 +6,10 @@ import { PipelineError } from "./errors.ts";
 import { toCsv, toLdr } from "./export.ts";
 import { loadMesh } from "./mesh.ts";
 import type { PaletteName } from "./palette.ts";
-import { DEFAULTS, run } from "./pipeline.ts";
+import { DEFAULTS } from "./options.ts";
+import { run } from "./pipeline.ts";
 import { SHAPES } from "./shapes.ts";
-import type { Up } from "./voxelize.ts";
+import { UPS } from "./voxelize.ts";
 
 const HELP = `Turn a 3D mesh into a buildable brick model.
 
@@ -47,7 +48,7 @@ export async function main(args: string[], log = console.log, err = console.erro
     };
     const options = {
       size: num("size", 4, 96), shell: num("shell", 1, 20), yaw: num("yaw", -360, 360), seed: num("seed", 0, 2 ** 32 - 1), hollow: v.hollow,
-      up: oneOf<Up>("up", v.up, ["auto", "x", "-x", "y", "-y", "z", "-z"]), palette: oneOf<PaletteName>("palette", v.palette, ["common", "all"]),
+      up: oneOf("up", v.up, UPS), palette: oneOf<PaletteName>("palette", v.palette, ["common", "all"]),
     };
     const start = performance.now(), res = run(SHAPES[input]?.() ?? (await loadMesh(input)), options), s = res.stats, d = s.dimensions_cm;
     const name = basename(input, extname(input)), file = (ext: string) => join(v.out, `${name}.${ext}`);

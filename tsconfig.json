@@ -5,5 +5,5 @@
     "noEmit": true, "types": ["vite/client", "node"],
     "allowImportingTsExtensions": true, "erasableSyntaxOnly": true, "verbatimModuleSyntax": true
   },
-  "include": ["pipeline", "server", "scripts", "tests", "web/src", "web/vite.config.ts"]
+  "include": ["pipeline", "server", "scripts", "tests", "web/src", "web/vite.config.ts", "vitest.config.ts"]
 }
