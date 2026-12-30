@@ -34,6 +34,10 @@ class Options:
     seed: int = 0
 
 
+def count(n: int, noun: str) -> str:
+    return f"{n} {noun}" + ("" if n == 1 else "s")
+
+
 def stands_up(filled: np.ndarray) -> bool:
     """Is the center of mass above the footprint of the lowest layer? Assumes equal density."""
     c = np.argwhere(filled)
@@ -73,14 +77,14 @@ def voxels_to_result(vox: VoxelModel, opt: Options = Options(), progress: Progre
         bricks.append({"x": b.x, "y": b.y, "z": b.z, "w": b.w, "d": b.d, "part": part_for(b.w, b.d).ldraw,
                        "color": code, "interior": b.color == FREE and not held, "support": held})
     if hanging:
-        warnings.append(f"{hanging} brick(s) have nothing underneath. Clip them to the layer above before placing that layer.")
+        warnings.append(f"{count(hanging, 'brick')} with nothing underneath. Clip these to the layer above before placing that layer.")
     stable = stands_up(ids >= 0)
     if not stable:
         warnings.append("The model may tip over: its center of mass is not above its base. Consider a baseplate or stand.")
     if report.recolored_cells:
-        warnings.append(f"{report.recolored_cells} visible cell(s) got a neighboring color so that a brick could lock parts together.")
+        warnings.append(f"{count(report.recolored_cells, 'visible cell')} got a neighboring color so that a brick could lock parts together.")
     if report.support_bricks:
-        warnings.append(f"{report.support_bricks} brick(s) fill space outside the original shape, to hold loose parts up.")
+        warnings.append(f"{count(report.support_bricks, 'brick')} added outside the original shape, to hold loose parts up.")
     warnings += report.unresolved
     used = sorted({b["color"] for b in bricks})
     n_comp = components(ids)[1]

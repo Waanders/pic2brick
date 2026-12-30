@@ -41,7 +41,7 @@ class WeakJoint:
 
 def is_weak(studs: int, cells: int) -> bool:
     """Heuristic, not a strength calculation: a real joint also depends on leverage."""
-    return cells >= (8 if studs == 1 else 60 * studs)
+    return cells >= (16 if studs == 1 else 60 * studs)
 
 
 def weak_joints(ids: np.ndarray) -> list[WeakJoint]:
