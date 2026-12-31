@@ -44,6 +44,20 @@ test("a weak joint is found", () => {
   expect([isWeak(1, 15), isWeak(1, 16), isWeak(2, 119), isWeak(2, 120)]).toEqual([false, true, false, true]);
 });
 
+test("a brick on the ground under one large brick is not a weak joint", () => {
+  // Two 2x4 feet side by side under an 8x8 block, with 16 more layers of 8x8 on top: 1,088 cells on 16 studs,
+  // which would be weak if each foot counted as the only thing holding the model.
+  const lay = new Layout(new Int16Array(8 * 8 * 18).fill(-1), [8, 8, 18]);
+  lay.swap([], [{ x: 0, y: 0, z: 0, w: 2, d: 4, color: 0 }, { x: 6, y: 4, z: 0, w: 2, d: 4, color: 0 },
+    ...Array.from({ length: 17 }, (_, z) => ({ x: 0, y: 0, z: z + 1, w: 8, d: 8, color: 0 }))]);
+  // The feet stand on the table, so no single foot carries the model.
+  expect(weakJoints(lay)).toEqual([]);
+  // What can come off is what sits on a joint: here a whole 8x8 on the single stud of a 1x1.
+  const hang = new Layout(new Int16Array(16 * 8 * 2).fill(-1), [16, 8, 2]);
+  hang.swap([], [{ x: 0, y: 0, z: 0, w: 1, d: 1, color: 0 }, { x: 0, y: 0, z: 1, w: 8, d: 8, color: 0 }]);
+  expect(weakJoints(hang).map((j) => [j.studs, j.cells])).toEqual([[1, 64]]);
+});
+
 test("a tippy model is flagged", () => {
   const res = bricksFromVoxels(grid([16, 2, 4], (x, _y, z) => x < 2 || z >= 2));
   expect(res.stats.stable).toBe(false);

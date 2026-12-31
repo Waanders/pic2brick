@@ -9,7 +9,7 @@ import { createApp } from "../server/app.ts";
 import { type Job, Jobs } from "../server/jobs.ts";
 import { mockProvider, type Photo, type Provider, tripoProvider } from "../server/providers.ts";
 import { fakeTripo } from "./fakeTripo.ts";
-import { cellsFromLdr, sampleBytes } from "./helpers.ts";
+import { cellsFromLdr, lots, sampleBytes } from "./helpers.ts";
 
 const newDir = () => mkdtempSync(join(tmpdir(), "p2b-"));
 const picture = (width = 300, height = 300) => sharp({ create: { width, height, channels: 3, background: { r: 200, g: 30, b: 30 } } });
@@ -49,9 +49,14 @@ test("from photo to downloads, and rebuild", async () => {
   expect(res.options).toMatchObject({ size: 16, hollow: true });
   expect(cellsFromLdr(await (await c.get(`${url}/model.ldr`)).text()).size).toBe(res.stats.cells);
   expect((await c.get(`${url}/parts.csv`)).headers.get("content-disposition")).toContain("brick-model-parts.csv");
+  const wanted = await c.get(`${url}/wanted.xml`);
+  expect(wanted.headers.get("content-disposition")).toContain("brick-model-bricklink-wanted-list.xml");
+  expect(lots(await wanted.text()).reduce((sum, l) => sum + l.qty, 0)).toBe(res.stats.pieces);
   // Rebuild reuses the mesh with other settings.
   const again = await c.finish(await c.post(`${url}/rebuild`, JSON.stringify({ size: 20, yaw: 90 }), { "Content-Type": "application/json" }));
-  expect(again).toMatchObject({ state: "done", source: "photo", options: { size: 20, yaw: 90, hollow: false } });
+  expect(again).toMatchObject({ state: "done", source: "photo", options: { size: 20, yaw: 90, hollow: false, symmetry: true, slopes: true } });
+  const plain = await c.finish(await c.post(`${url}/rebuild`, JSON.stringify({ size: 20, symmetry: false, slopes: false }), { "Content-Type": "application/json" }));
+  expect(plain).toMatchObject({ state: "done", options: { symmetry: false, slopes: false } });
 });
 
 test("the server keeps answering while it places bricks", async () => {

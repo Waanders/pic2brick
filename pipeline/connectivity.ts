@@ -11,7 +11,7 @@ export function components(lay: Layout): { of: Int32Array; n: number } {
   let la = -1, lb = -1;
   for (let i = 0; i + s < ids.length; i++) {
     const a = ids[i], b = ids[i + s];
-    if (a < 0 || b < 0 || (a === la && b === lb)) continue;
+    if (a < 0 || b < 0 || (a === la && b === lb) || !lay.holds(i)) continue;
     la = a; lb = b;
     const p = find(a), q = find(b);
     if (p !== q) parent[Math.max(p, q)] = Math.min(p, q);
@@ -36,8 +36,8 @@ export function largerThan(lay: Layout, cell: number, cells: number): boolean {
     for (let y = b.y; y < b.y + b.d; y++)
       for (let x = b.x; x < b.x + b.w; x++) {
         const i = lay.at(x, y, b.z);
-        if (i >= s && ids[i - s] >= 0) seen.add(ids[i - s]);
-        if (i + s < ids.length && ids[i + s] >= 0) seen.add(ids[i + s]);
+        if (i >= s && lay.holds(i - s)) seen.add(ids[i - s]);
+        if (i + s < ids.length && lay.holds(i)) seen.add(ids[i + s]);
       }
   }
   return false;
@@ -54,21 +54,24 @@ export function weakJoints(lay: Layout): WeakJoint[] {
   const { ids, dims, bricks } = lay, s = dims[0] * dims[1], n = lay.nextId;
   const studs = new Map<number, number>();
   for (let i = 0; i + s < ids.length; i++)
-    if (ids[i] >= 0 && ids[i + s] >= 0) {
+    if (lay.holds(i)) {
       const key = ids[i] * n + ids[i + s];
       studs.set(key, (studs.get(key) ?? 0) + 1);
     }
   const adj = new Map<number, { to: number; studs: number }[]>();
   const link = (a: number, b: number, k: number) => { if (!adj.has(a)) adj.set(a, []); adj.get(a)!.push({ to: b, studs: k }); };
   for (const [key, k] of studs) { const b = key % n, a = (key - b) / n; link(a, b, k); link(b, a, k); }
+  // The table counts as one more brick, which every brick of the ground layer stands on. Without it, a ground brick
+  // with a single brick on top would look like the one joint that carries the whole model.
+  const TABLE = n;
+  for (const [id, b] of bricks) if (b.z === 0) { link(TABLE, id, Infinity); link(id, TABLE, Infinity); }
 
-  const cells = (id: number) => bricks.get(id)!.w * bricks.get(id)!.d;
+  const cells = (id: number) => (id === TABLE ? 0 : bricks.get(id)!.w * bricks.get(id)!.d);
   const disc = new Map<number, number>(), low = new Map<number, number>(), size = new Map<number, number>(), order: number[] = [];
   const found: WeakJoint[] = [];
   const enter = (v: number) => { disc.set(v, order.length); low.set(v, order.length); size.set(v, cells(v)); order.push(v); };
-  // Start in the largest brick of the ground layer, so subtrees are the part that would come off.
-  const ground = [...bricks].filter(([, b]) => b.z === 0).map(([id]) => id).sort((a, b) => cells(b) - cells(a) || a - b);
-  for (const root of [...ground, ...[...adj.keys()].sort((a, b) => a - b)]) {
+  // Start at the table, so subtrees are the part that would come off.
+  for (const root of [TABLE, ...[...adj.keys()].sort((a, b) => a - b)]) {
     if (disc.has(root) || !adj.has(root)) continue;
     enter(root);
     const stack = [{ v: root, parent: -1, studs: 0, next: 0 }];

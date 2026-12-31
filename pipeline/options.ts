@@ -13,5 +13,7 @@ export interface Options {
   yaw: number;      // degrees around the vertical axis
   palette: PaletteName;
   seed: number;
+  symmetry: boolean; // make both halves of a nearly mirrored model equal, bricks included
+  slopes: boolean;   // use slope parts and round bricks where the shape asks for them
 }
-export const DEFAULTS: Options = { size: 64, hollow: false, shell: 2, up: "auto", yaw: 0, palette: "common", seed: 0 };
+export const DEFAULTS: Options = { size: 64, hollow: false, shell: 2, up: "auto", yaw: 0, palette: "common", seed: 0, symmetry: true, slopes: true };

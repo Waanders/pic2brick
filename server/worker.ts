@@ -3,7 +3,7 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parentPort, workerData } from "node:worker_threads";
 import { PipelineError } from "../pipeline/errors.ts";
-import { toCsv, toLdr } from "../pipeline/export.ts";
+import { toBrickLinkXml, toCsv, toLdr } from "../pipeline/export.ts";
 import { loadMesh } from "../pipeline/mesh.ts";
 import type { Options } from "../pipeline/options.ts";
 import { run } from "../pipeline/pipeline.ts";
@@ -23,6 +23,7 @@ try {
   });
   writeFileSync(join(folder, "model.ldr"), toLdr(result.bricks, "brick-model"));
   writeFileSync(join(folder, "parts.csv"), toCsv(result));
+  writeFileSync(join(folder, "wanted.xml"), toBrickLinkXml(result));
   writeFileSync(join(folder, "result.json"), JSON.stringify(result));
   send({ done: true });
 } catch (e) {

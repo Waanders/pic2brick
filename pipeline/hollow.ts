@@ -6,6 +6,7 @@ import { EMPTY, type VoxelModel } from "./voxelize.ts";
  * Remove hidden cells deeper than `shell`. Depth uses the full 3 x 3 x 3 neighborhood, so on
  * a slope the shell of one layer always overlaps the shell of the next. A ceiling cell further
  * than maxSpan studs from a wall or pillar gets a 2 x 2 pillar down to the first solid cell.
+ * In a mirrored model every pillar gets its mirror image.
  */
 export function hollow(model: VoxelModel, shell = 2, maxSpan = 4): { model: VoxelModel; pillars: number } {
   if (shell < 1) throw new Error("Shell thickness must be at least 1");
@@ -21,10 +22,15 @@ export function hollow(model: VoxelModel, shell = 2, maxSpan = 4): { model: Voxe
         for (let y = 0; y < ny; y++)
           if (far[x + nx * y] > best && !hole[at(dims, x, y, z + 1)]) { best = far[x + nx * y]; bx = x; by = y; }
       if (bx < 0) break;
-      for (const x of [bx, bx + 1])
-        for (const y of [by, by + 1])
-          for (let k = z; x < nx && y < ny && k >= 0 && hole[at(dims, x, y, k)]; k--) hole[at(dims, x, y, k)] = 0;
-      pillars++;
+      const { mirror } = model, spots = [[bx, by]];
+      if (mirror) spots.push(mirror.axis === 0 ? [mirror.sum - bx - 1, by] : [bx, mirror.sum - by - 1]);
+      for (const [px, py] of spots) {
+        let cut = false;
+        for (const x of [px, px + 1])
+          for (const y of [py, py + 1])
+            for (let k = z; x >= 0 && y >= 0 && x < nx && y < ny && k >= 0 && hole[at(dims, x, y, k)]; k--) { hole[at(dims, x, y, k)] = 0; cut = true; }
+        pillars += +cut;
+      }
     }
   return {
     pillars,

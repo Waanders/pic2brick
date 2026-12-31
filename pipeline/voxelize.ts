@@ -6,12 +6,18 @@
  * (holes in the mesh) abstain. Regions fully enclosed by surface are filled as well, so the
  * result is solid. A cell is filled when half of it is inside, and thin features that this
  * would erase are put back.
+ *
+ * Two things make the result look built rather than sampled. A model that is nearly its own
+ * mirror image is put with its mirror plane on a cell border, and both halves are made equal.
+ * And a cell that the surface cuts through at a slant is marked as sloped, so that it can
+ * become a slope part instead of a full or a missing cube.
  */
 import { PipelineError } from "./errors.ts";
 import { at, cellCount, coords, count, dilate, type Dims, exposed, inside as within, label, type Mask, MinHeap, SIX } from "./grid.ts";
 import { bounds, colorAt, type Matrix, type Mesh, multiply, transform } from "./mesh.ts";
 import { MAX_SIZE } from "./options.ts";
 import { linearToLab, type Palette, type Triple } from "./palette.ts";
+import { DIRS } from "./parts.ts";
 import { BRICK_MM, STUD_MM } from "./units.ts";
 
 /** How many fine cells per cell and axis. Fewer for large models, which keeps memory near 1.5 GB. */
@@ -27,12 +33,20 @@ const TO_Z: Record<Exclude<Up, "auto">, Matrix> = { // rotation that brings the 
   x: [[0, 0, -1], [0, 1, 0], [1, 0, 0]], "-x": [[0, 0, 1], [0, 1, 0], [-1, 0, 0]],
 };
 
+/** Cell c along `axis` (0 is x, 1 is y) is the mirror image of cell sum - c. */
+export interface Mirror { axis: 0 | 1; sum: number }
 export interface VoxelModel {
   dims: Dims;
   filled: Mask;
   color: Int16Array;     // palette index, EMPTY or FREE
   meshToGrid: Matrix;    // input mesh coordinates to grid cells
   warnings: string[];
+  /** Per cell: 0, or 1 + d for a cell that slopes down toward DIRS[d], or 5 + d for one that is cut away underneath. */
+  ramp?: Uint8Array;
+  /** Filled cells that the mesh fills for less than 85%: a round brick fits these better than a square one. */
+  soft?: Mask;
+  /** Set when both halves were made equal. match: how alike they were before that, 0 to 1. */
+  mirror?: Mirror & { match: number };
 }
 
 /** Adds +1 (inside), -1 (outside) or 0 (unknown) to every fine cell center, using rays along one axis. */
@@ -214,8 +228,10 @@ const RATIO = BRICK_MM / STUD_MM;
 const REACH = Array.from({ length: 125 }, (_, i) => [(i % 5) - 2, (Math.floor(i / 5) % 5) - 2, Math.floor(i / 25) - 2] as const);
 
 /** Median CIELAB of the samples nearest to each visible cell, then the nearest brick color. */
-function colorCells(filled: Mask, d: Dims, s: Samples, shift: Triple, palette: Palette): Int16Array {
-  const surf = exposed(filled, d), cells: number[] = [], slot = new Int32Array(filled.length).fill(-1);
+function colorCells(filled: Mask, d: Dims, s: Samples, shift: Triple, palette: Palette, mirror?: Mirror, ramp?: Uint8Array): Int16Array {
+  // A sloped cell does not hide its neighbors the way a full one does, so for this it counts as open. It is visible itself.
+  const surf = exposed(ramp ? filled.map((f, i) => f & +!ramp[i]) : filled, d), cells: number[] = [], slot = new Int32Array(filled.length).fill(-1);
+  ramp?.forEach((code, i) => { if (code) surf[i] = 1; });
   surf.forEach((v, i) => { if (v) { slot[i] = cells.length; cells.push(i); } });
   const owner = new Int32Array(s.n).fill(-1), start = new Int32Array(cells.length + 1);
   for (let i = 0; i < s.n; i++) {
@@ -247,16 +263,38 @@ function colorCells(filled: Mask, d: Dims, s: Samples, shift: Triple, palette: P
   }
   const out = new Int16Array(filled.length).fill(EMPTY);
   filled.forEach((f, i) => { if (f) out[i] = FREE; });
-  const known = cells.map((_, k) => k).filter((k) => start[k + 1] > start[k]);
+  const has = Uint8Array.from(cells, (_, k) => +(start[k + 1] > start[k]));
+  if (mirror)
+    cells.forEach((c, k) => {
+      // Both cells of a mirrored pair get the color in between, unless they really differ (a logo on one side).
+      const [x, y, z] = coords(d, c), tx = mirror.axis === 0 ? mirror.sum - x : x, ty = mirror.axis === 1 ? mirror.sum - y : y;
+      const j = within(d, tx, ty, z) ? slot[at(d, tx, ty, z)] : -1;
+      if (j <= k || (!has[k] && !has[j])) return;
+      if (!has[k]) med[k] = [...med[j]];
+      else if (!has[j]) med[j] = [...med[k]];
+      else if (Math.hypot(med[k][0] - med[j][0], med[k][1] - med[j][1], med[k][2] - med[j][2]) < MIRROR_COLOR)
+        med[k] = med[j] = [(med[k][0] + med[j][0]) / 2, (med[k][1] + med[j][1]) / 2, (med[k][2] + med[j][2]) / 2];
+      has[k] = has[j] = 1;
+    });
+  const any = has.includes(1), reach = Math.max(...d);
   cells.forEach((c, k) => {
     let from = k;
-    if (start[k + 1] === start[k]) { // no surface nearby, copy the closest cell that has a color
+    if (!has[k] && any) { // no surface nearby, copy the closest cell that has a color
       const [x, y, z] = coords(d, c);
       let best = Infinity;
-      for (const j of known) {
-        const [a, b, e] = coords(d, cells[j]), q = (a - x) ** 2 + (b - y) ** 2 + ((e - z) * RATIO) ** 2;
-        if (q < best) { best = q; from = j; }
-      }
+      // Look in growing boxes around the cell. A box of r cells holds everything closer than r, so the search can stop there.
+      for (let r = 1; r * r <= best && r <= reach; r++)
+        for (let e = z - r; e <= z + r; e++)
+          for (let b = y - r; b <= y + r; b++) {
+            const shell = Math.abs(e - z) === r || Math.abs(b - y) === r; // inside the box only its two faces along x are new
+            for (let a = x - r; a <= x + r; a += shell ? 1 : 2 * r) {
+              if (!within(d, a, b, e)) continue;
+              const j = slot[at(d, a, b, e)];
+              if (j < 0 || !has[j]) continue;
+              const q = (a - x) ** 2 + (b - y) ** 2 + ((e - z) * RATIO) ** 2;
+              if (q < best || (q === best && j < from)) { best = q; from = j; }
+            }
+          }
     }
     out[c] = palette.nearest(...med[from]);
   });
@@ -279,10 +317,183 @@ function despeckle(color: Int16Array, d: Dims): void {
   }
 }
 
-export interface VoxelOptions { up?: Up; yaw?: number }
+export interface VoxelOptions {
+  up?: Up; yaw?: number;
+  /** Look for a mirror plane and make both halves equal. */
+  symmetry?: boolean;
+  /** Mark cells for slope parts and round bricks. */
+  slopes?: boolean;
+}
+
+/** Mirrored cells whose colors are closer than this (CIELAB distance) get the same color. */
+const MIRROR_COLOR = 25;
+/** Below this likeness of the two halves (0 to 1) a model is left as it is. */
+const MIRROR_MATCH = 0.8;
+/** A cell with less of its floor area covered than this has open corners, as under a round column. With 2 to 4 samples per side, a quarter circle covers 0.75 to 0.89. */
+const ROUND_COVER = 0.9;
+/** A cell this full fits a slope part (58% full) better than an empty or a full cell. */
+const SLOPE_FILL = [0.29, 0.79] as const;
+
+/**
+ * Where a mirror plane across one axis fits the surface best, from a blurred histogram of the surface points.
+ * at: in cells. score: 1 when both sides are the same.
+ */
+function findMirror(s: Samples, dims: Dims, axis: 0 | 1): { at: number; score: number } {
+  const Q = Math.max(dims[axis], 1) > 128 ? 2 : 4, nb = dims[axis] * Q, block = Math.max(1, Math.round(Math.max(...dims) / 24));
+  const u = 1 - axis, nu = Math.ceil(dims[u] / block), nv = Math.ceil(dims[2] / block), slab = nu * nv;
+  const raw = new Float32Array(nb * slab);
+  let lo = Infinity, hi = -Infinity;
+  for (let i = 0; i < 3 * s.n; i += 3) {
+    const a = s.points[i + axis];
+    lo = Math.min(lo, a); hi = Math.max(hi, a);
+    const b = Math.min(Math.max(Math.floor(a * Q), 0), nb - 1);
+    const c = Math.min(Math.max(Math.floor(s.points[i + u] / block), 0), nu - 1), e = Math.min(Math.max(Math.floor(s.points[i + 2] / block), 0), nv - 1);
+    raw[b * slab + c + nu * e]++;
+  }
+  // Blur along the axis, so that a surface that sits a little further out on one side still counts as the same.
+  const h = new Float32Array(raw.length);
+  for (let b = 0; b < nb; b++)
+    for (let k = -Q; k <= Q; k++) {
+      if (b + k < 0 || b + k >= nb) continue;
+      const w = Q + 1 - Math.abs(k);
+      for (let j = 0; j < slab; j++) h[b * slab + j] += w * raw[(b + k) * slab + j];
+    }
+  /** Likeness for a plane at k half-bins. */
+  const score = (k: number) => {
+    let both = 0, any = 0;
+    for (let b = 0; b < nb; b++) {
+      const t = k - 1 - b, twin = t >= 0 && t < nb;
+      if (twin && t < b) continue; // every pair once
+      for (let j = 0; j < slab; j++) {
+        const p = h[b * slab + j], q = twin ? h[t * slab + j] : 0;
+        both += Math.min(p, q); any += Math.max(p, q);
+      }
+    }
+    return any ? both / any : 0;
+  };
+  const mid = (lo + hi) * Q, reach = 0.15 * (hi - lo) * 2 * Q; // in half-bins
+  let best = Math.round(mid), top = -1;
+  for (let k = Math.ceil(mid - reach); k <= mid + reach; k++) {
+    const v = score(k);
+    if (v > top) { top = v; best = k; }
+  }
+  // The top of a parabola through the best and its two neighbors.
+  const l = score(best - 1), r = score(best + 1), bend = l - 2 * top + r;
+  return { at: (best + (bend < 0 ? (0.5 * (l - r)) / bend : 0)) / (2 * Q), score: top };
+}
+
+/**
+ * Which cells may be made equal to their mirror image: all, except where one side really has
+ * something that the other has not. That is a cell with no material at all near its mirror
+ * image (an antenna on one side), a spot where the two sides differ by more than half a
+ * cell over at least 2 x 2 x 2 cells (an arm that is up on one side and down on the other),
+ * or a detail one cell thick whose mirror image is empty (a knob on one side).
+ * A surface that sits a little further out on one side is not such a difference.
+ */
+function mirrorable(frac: Float32Array, touched: Float32Array, d: Dims, twin: (i: number) => number): Mask {
+  const some = Uint8Array.from(touched, (v) => +(v > 0)), near = dilate(some, d), differ = new Uint8Array(frac.length), out = new Uint8Array(frac.length).fill(1);
+  for (let i = 0; i < frac.length; i++) {
+    const j = twin(i);
+    differ[i] = +(Math.abs(frac[i] - frac[j]) >= 0.5);
+    if (some[i] && !near[j]) out[i] = out[j] = 0;
+  }
+  const [nx, ny, nz] = d, block = [0, 1, nx, nx + 1].flatMap((o) => [o, o + nx * ny]);
+  const half = (x: number, y: number, z: number) => within(d, x, y, z) && frac[at(d, x, y, z)] >= 0.5;
+  for (let i = 0; i < frac.length; i++) {
+    const j = twin(i), apart = Math.abs(j - i);
+    // Two cells on either side of the mirror itself are one detail in the middle, not a detail on one side.
+    if (frac[i] < 0.5 || some[j] || apart === 1 || apart === nx) continue;
+    const [x, y, z] = coords(d, i);
+    if ((!half(x - 1, y, z) && !half(x + 1, y, z)) || (!half(x, y - 1, z) && !half(x, y + 1, z)) || (!half(x, y, z - 1) && !half(x, y, z + 1))) out[i] = out[j] = 0;
+  }
+  for (let z = 0; z + 1 < nz; z++)
+    for (let y = 0; y + 1 < ny; y++)
+      for (let x = 0; x + 1 < nx; x++) {
+        const i = at(d, x, y, z);
+        if (block.every((o) => differ[i + o])) for (const o of block) out[i + o] = 0;
+      }
+  return out;
+}
+
+/** Fill of the lower and upper half of a cell, then of its halves toward -x, +x, -y, +y. Each 0 to 1. */
+function halves(solid: Uint8Array, fine: Dims, SUB: number, x: number, y: number, z: number, out: Float32Array): void {
+  const h = SUB >> 1, per = h * SUB * SUB;
+  out.fill(0);
+  for (let c = 0; c < SUB; c++)
+    for (let b = 0; b < SUB; b++)
+      for (let a = 0; a < SUB; a++) {
+        if (!(solid[at(fine, x * SUB + a, y * SUB + b, z * SUB + c)] & 1)) continue;
+        if (c < h) out[0]++; else if (c >= SUB - h) out[1]++;
+        if (a < h) out[2]++; else if (a >= SUB - h) out[3]++;
+        if (b < h) out[4]++; else if (b >= SUB - h) out[5]++;
+      }
+  for (let k = 0; k < 6; k++) out[k] /= per;
+}
+
+/** The share of a cell's floor area that has something solid above it, 0 to 1. A round column leaves the corners of its cells open, a square one does not. */
+function covered(solid: Uint8Array, fine: Dims, SUB: number, x: number, y: number, z: number): number {
+  let n = 0;
+  for (let b = 0; b < SUB; b++)
+    for (let a = 0; a < SUB; a++)
+      for (let c = 0; c < SUB; c++)
+        if (solid[at(fine, x * SUB + a, y * SUB + b, z * SUB + c)] & 1) { n++; break; }
+  return n / (SUB * SUB);
+}
+
+/**
+ * Cells that become the sloped side of a slope part. Such a cell is about half full, its full
+ * half is at the bottom (or at the top, for an upside-down slope), it has a full cell on one
+ * side to share the part with, and a full cell below (above) to sit on.
+ * Returns the code per cell and marks those cells as filled.
+ */
+function findSlopes(filled: Mask, frac: Float32Array, d: Dims, stats: (i: number, out: Float32Array) => void): Uint8Array {
+  const [nx, ny, nz] = d, area = nx * ny, ramp = new Uint8Array(filled.length);
+  const cand = new Uint8Array(filled.length), st = new Float32Array(6);
+  const lean = new Map<number, [number, number]>(); // candidate cell to how much fuller its -x and -y halves are
+  for (let i = 0; i < filled.length; i++) {
+    if (frac[i] < SLOPE_FILL[0] || frac[i] > SLOPE_FILL[1]) continue;
+    stats(i, st);
+    if (Math.abs(st[0] - st[1]) < 0.25) continue;
+    cand[i] = st[0] > st[1] ? 1 : 2;
+    lean.set(i, [st[2] - st[3], st[4] - st[5]]);
+  }
+  const used = new Uint8Array(filled.length); // full cells that already share a part with a sloped one
+  const full = (i: number) => filled[i] === 1 && !cand[i] && !ramp[i];
+  const STEP = [1, nx, -1, -nx], ORDER = [0, 2, 1, 3];
+  const layer = (z: number, kind: 1 | 2) => {
+    const picks = new Map<number, { cell: number; dir: number; fit: number }>(); // by the full cell they need
+    for (let c = z * area; c < (z + 1) * area; c++) {
+      if (cand[c] !== kind) continue;
+      const x = c % nx, y = ((c - x) / nx) % ny, below = c - area, above = c + area;
+      if (kind === 1 ? (z > 0 && !full(below)) || (z < nz - 1 && filled[above]) : z === nz - 1 || !full(above) || z === 0 || filled[below] || ramp[below]) continue;
+      const [lx, ly] = lean.get(c)!;
+      let dir = -1, most = 0.25; // a real slant: a flat top that ends halfway up a cell leans to no side
+      for (const k of ORDER) {
+        const hx = x - DIRS[k][0], hy = y - DIRS[k][1], ox = x + DIRS[k][0], oy = y + DIRS[k][1];
+        if (hx < 0 || hy < 0 || hx >= nx || hy >= ny || !full(c - STEP[k]) || used[c - STEP[k]]) continue;
+        if (ox >= 0 && oy >= 0 && ox < nx && oy < ny && full(c + STEP[k])) continue; // a groove, not a slope
+        const g = k === 0 ? lx : k === 2 ? -lx : k === 1 ? ly : -ly;
+        if (g >= most && (g > most || dir < 0)) { most = g; dir = k; }
+      }
+      if (dir < 0) continue;
+      // Two sloped cells cannot share one full cell. The better fit wins, then the one that faces along x.
+      // Opposite ones that fit equally well both lose, so that a mirrored model stays mirrored.
+      const h = c - STEP[dir], fit = Math.abs(frac[c] - 0.58), old = picks.get(h);
+      if (!old || fit < old.fit || (fit === old.fit && dir % 2 < old.dir % 2)) picks.set(h, { cell: c, dir, fit });
+      else if (fit === old.fit && dir % 2 === old.dir % 2) old.cell = -1;
+    }
+    for (const [h, { cell, dir }] of picks) if (cell >= 0) { ramp[cell] = (kind === 1 ? 1 : 5) + dir; used[h] = 1; }
+    for (let c = z * area; c < (z + 1) * area; c++) if (cand[c] === kind) cand[c] = 0; // the rest stay full or empty
+  };
+  for (let z = 0; z < nz; z++) layer(z, 1);
+  for (let z = nz - 1; z >= 0; z--) layer(z, 2);
+  for (let i = 0; i < ramp.length; i++) if (ramp[i]) filled[i] = 1;
+  return ramp;
+}
+
 
 /** size is the longest side of the model, in studs (1 stud = 8 mm), on any axis. */
-export function voxelize(mesh: Mesh, size: number, palette: Palette, { up = "auto", yaw = 0 }: VoxelOptions = {}): VoxelModel {
+export function voxelize(mesh: Mesh, size: number, palette: Palette, { up = "auto", yaw = 0, symmetry = true, slopes = true }: VoxelOptions = {}): VoxelModel {
   if (!(size >= 4 && size <= MAX_SIZE)) throw new PipelineError(`Target size must be between 4 and ${MAX_SIZE} studs.`);
   const SUB = subdivisions(size);
   const warnings: string[] = [];
@@ -293,19 +504,41 @@ export function voxelize(mesh: Mesh, size: number, palette: Palette, { up = "aut
   const { lo, hi } = bounds(transform(mesh, R));
   const ext = lo.map((v, i) => hi[i] - v), longest = Math.max(...ext);
   if (!Number.isFinite(longest) || longest <= 0) throw new PipelineError("The mesh has no size, so it cannot be scaled.");
-  const k = [STUD_MM, STUD_MM, BRICK_MM].map((mm) => (size * STUD_MM) / longest / mm); // mesh units to cells
-  const dims = ext.map((e, i) => Math.max(Math.ceil(e * k[i] - 1e-6), 1)) as Triple;
-  const offset = dims.map((n, i) => (i === 2 ? 0 : (n - ext[i] * k[i]) / 2) - lo[i] * k[i]); // z rests on the ground
-  const M = multiply([[k[0], 0, 0, offset[0]], [0, k[1], 0, offset[1]], [0, 0, k[2], offset[2]], [0, 0, 0, 1]], R);
-  const gridMesh = transform(mesh, M);
+  /** Scale and place the mesh on the grid. With a plane (in mesh units along its axis), that plane lands in the middle, on a cell border. */
+  const frame = (plane?: { axis: 0 | 1; at: number }) => {
+    let k = [STUD_MM, STUD_MM, BRICK_MM].map((mm) => (size * STUD_MM) / longest / mm); // mesh units to cells
+    for (let pass = 0; ; pass++) {
+      const dims = ext.map((e, i) => Math.max(Math.ceil(e * k[i] - 1e-6), 1)) as Triple;
+      const offset = dims.map((n, i) => (i === 2 ? 0 : (n - ext[i] * k[i]) / 2) - lo[i] * k[i]); // z rests on the ground
+      if (plane) {
+        const { axis, at: where } = plane, half = Math.max(where - lo[axis], hi[axis] - where) * k[axis], m = Math.max(Math.ceil(half - 1e-6), 1);
+        if (2 * m > size && pass === 0) { k = k.map((v) => (v * Math.floor(size / 2)) / half); continue; } // shrink a little, so that it still fits
+        dims[axis] = 2 * m;
+        offset[axis] = m - where * k[axis];
+      }
+      return { k, dims, offset, M: multiply([[k[0], 0, 0, offset[0]], [0, k[1], 0, offset[1]], [0, 0, k[2], offset[2]], [0, 0, 0, 1]], R) };
+    }
+  };
+  let f = frame();
+  // 10 samples per unit of fine-cell area, SUB^2 of those per cell face.
+  const samples = sampleSurface(transform(mesh, f.M), 10 * SUB * SUB);
+  let axis: 0 | 1 | undefined;
+  if (symmetry && size >= 8) {
+    const found = ([0, 1] as const).map((ax) => ({ ax, ...findMirror(samples, f.dims, ax) })).sort((p, q) => q.score - p.score || p.ax - q.ax)[0];
+    if (found.score >= MIRROR_MATCH - 0.25) { // a loose first test, the real one follows on the solid cells
+      axis = found.ax;
+      const before = f;
+      f = frame({ axis, at: (found.at - before.offset[axis]) / before.k[axis] });
+      for (let i = 0; i < 3 * samples.n; i++) samples.points[i] = (samples.points[i] - before.offset[i % 3]) * (f.k[i % 3] / before.k[i % 3]) + f.offset[i % 3];
+    }
+  }
+  const { dims, M } = f, gridMesh = transform(mesh, M);
 
   const fine = dims.map((n) => n * SUB) as Triple;
   const votes = new Int8Array(fine[0] * fine[1] * fine[2]);
-  for (let axis = 0; axis < 3; axis++) vote(gridMesh, fine, axis, votes, SUB);
+  for (let ax = 0; ax < 3; ax++) vote(gridMesh, fine, ax, votes, SUB);
   const solid = new Uint8Array(votes.length), surface = new Uint8Array(votes.length);
   for (let i = 0; i < solid.length; i++) solid[i] = +(votes[i] > 0);
-  // 10 samples per unit of fine-cell area, SUB^2 of those per cell face.
-  const samples = sampleSurface(gridMesh, 10 * SUB * SUB);
   const cut = (v: number, n: number) => Math.min(Math.max(Math.floor(v * SUB), 0), n - 1);
   for (let i = 0; i < 3 * samples.n; i += 3)
     surface[at(fine, cut(samples.points[i], fine[0]), cut(samples.points[i + 1], fine[1]), cut(samples.points[i + 2], fine[2]))] = 1;
@@ -318,33 +551,80 @@ export function voxelize(mesh: Mesh, size: number, palette: Palette, { up = "aut
   if (added > 0.05 * Math.max(total, 1))
     warnings.push("The mesh has internal cavities or holes. Enclosed spaces were filled to make it solid.");
 
-  const half = Uint8Array.from(blockMean(solid, fine, dims, SUB), (f) => +(f >= 0.5));
-  for (let i = 0; i < solid.length; i++) solid[i] |= surface[i];
-  const filled = rescueThin(half, blockMean(solid, fine, dims, SUB), dims);
+  const frac = blockMean(solid, fine, dims, SUB);
+  for (let i = 0; i < solid.length; i++) solid[i] |= surface[i] << 1; // bit 0 stays the inside, bit 1 is the surface
+  const touched = blockMean(solid, fine, dims, SUB); // also counts cells that the surface only passes through
+  // The mirror image of every cell, and whether the two may be made equal.
+  const step = axis === 1 ? dims[0] : 1, n = axis === undefined ? 0 : dims[axis];
+  const twin = (i: number) => i + (n - 1 - 2 * (Math.floor(i / step) % n)) * step;
+  let alike: Mask | undefined, match = 0;
+  if (axis !== undefined) {
+    let both = 0, any = 0;
+    for (let i = 0; i < frac.length; i++) {
+      const j = twin(i);
+      both += Math.min(frac[i], frac[j]); any += Math.max(frac[i], frac[j]);
+    }
+    match = any ? both / any : 0;
+    if (match < MIRROR_MATCH) axis = undefined;
+    else alike = mirrorable(frac, touched, dims, twin);
+  }
+  // Give every pair of alike cells the value in between.
+  if (alike) for (let i = 0; i < frac.length; i++) { const j = twin(i); if (j > i && alike[i]) frac[i] = frac[j] = (frac[i] + frac[j]) / 2; }
+  const half = Uint8Array.from(frac, (v) => +(v >= 0.5));
+  // For thin features the same, but only where the mesh is present on both sides: a thin detail on one side must not get a ghost on the other.
+  const thin = touched.slice();
+  if (alike) for (let i = 0; i < thin.length; i++) { const j = twin(i); if (j > i && alike[i] && touched[i] > 0 && touched[j] > 0) thin[i] = thin[j] = (touched[i] + touched[j]) / 2; }
+  const filled = rescueThin(half, thin, dims);
+  if (alike) for (let i = 0; i < filled.length; i++) if (alike[i] && filled[twin(i)] && (half[i] || touched[i] > 0)) filled[i] = 1;
   if (!count(filled)) throw new PipelineError("Nothing solid was left after voxelizing. Try a larger size.");
 
   const { labels, sizes } = label(filled, dims);
   const limit = Math.max(3, 0.002 * Math.max(...sizes));
-  const small = sizes.map((n, l) => l > 0 && n < limit);
+  const small = sizes.map((v, l) => l > 0 && v < limit);
   if (small.includes(true)) {
-    const n = small.filter(Boolean).length, cells = sizes.reduce((s, v, l) => s + (small[l] ? v : 0), 0);
+    const lost = small.filter(Boolean).length, cells = sizes.reduce((sum, v, l) => sum + (small[l] ? v : 0), 0);
     for (let i = 0; i < filled.length; i++) if (small[labels[i]]) filled[i] = 0;
-    warnings.push(`Removed ${n} tiny loose ${n === 1 ? "fragment" : "fragments"} (${cells} ${cells === 1 ? "cell" : "cells"} in total).`);
+    warnings.push(`Removed ${lost} tiny loose ${lost === 1 ? "fragment" : "fragments"} (${cells} ${cells === 1 ? "cell" : "cells"} in total).`);
+  }
+
+  let ramp: Uint8Array | undefined, soft: Mask | undefined;
+  if (slopes) {
+    const mine = new Float32Array(6), other = new Float32Array(6), flip = axis === 0 ? [0, 1, 3, 2, 4, 5] : [0, 1, 2, 3, 5, 4];
+    ramp = findSlopes(filled, frac, dims, (i, out) => {
+      const [x, y, z] = coords(dims, i);
+      halves(solid, fine, SUB, x, y, z, alike?.[i] ? mine : out);
+      if (!alike?.[i]) return;
+      const [tx, ty] = coords(dims, twin(i));
+      halves(solid, fine, SUB, tx, ty, z, other);
+      for (let q = 0; q < 6; q++) out[q] = (mine[q] + other[flip[q]]) / 2;
+    });
+    const cover = (i: number) => { const [x, y, z] = coords(dims, i); return covered(solid, fine, SUB, x, y, z); };
+    soft = Uint8Array.from(filled, (v, i) => +(v === 1 && !ramp![i] && (alike?.[i] ? (cover(i) + cover(twin(i))) / 2 : cover(i)) < ROUND_COVER));
   }
 
   // Crop to what is filled.
   const min: Triple = [Infinity, Infinity, Infinity], max: Triple = [-1, -1, -1];
-  filled.forEach((f, i) => {
-    if (f) coords(dims, i).forEach((v, q) => { min[q] = Math.min(min[q], v); max[q] = Math.max(max[q], v); });
+  filled.forEach((v, i) => {
+    if (v) coords(dims, i).forEach((c, q) => { min[q] = Math.min(min[q], c); max[q] = Math.max(max[q], c); });
   });
-  const box = max.map((v, q) => v - min[q] + 1) as Triple, cropped = new Uint8Array(cellCount(box));
-  for (let i = 0; i < cropped.length; i++) {
-    const [x, y, z] = coords(box, i);
-    cropped[i] = filled[at(dims, x + min[0], y + min[1], z + min[2])];
-  }
-  const color = colorCells(cropped, box, samples, min, palette);
+  const box = max.map((v, q) => v - min[q] + 1) as Triple;
+  const crop = <T extends Uint8Array>(src: T): T => {
+    const out = new Uint8Array(cellCount(box)) as T;
+    for (let i = 0; i < out.length; i++) {
+      const [x, y, z] = coords(box, i);
+      out[i] = src[at(dims, x + min[0], y + min[1], z + min[2])];
+    }
+    return out;
+  };
+  const cropped = crop(filled);
+  const mirror = axis === undefined ? undefined : { axis, sum: dims[axis] - 1 - 2 * min[axis], match };
+  ramp &&= crop(ramp);
+  const color = colorCells(cropped, box, samples, min, palette, mirror, ramp);
   despeckle(color, box);
+  // A slope part has one color, that of its sloped face: the full cell behind it shows much less.
+  ramp?.forEach((code, i) => {
+    if (code) color[i - DIRS[(code - 1) % 4][0] - DIRS[(code - 1) % 4][1] * box[0]] = color[i];
+  });
   const T: Matrix = [[1, 0, 0, -min[0]], [0, 1, 0, -min[1]], [0, 0, 1, -min[2]], [0, 0, 0, 1]];
-  return { dims: box, filled: cropped, color, meshToGrid: multiply(T, M), warnings };
+  return { dims: box, filled: cropped, color, meshToGrid: multiply(T, M), warnings, ramp, soft: soft && crop(soft), mirror };
 }
-

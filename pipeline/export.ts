@@ -1,15 +1,25 @@
-/** LDraw, CSV and parts list output. */
+/** LDraw, CSV, parts list and BrickLink wanted list output. */
+import { readText } from "./assets.ts";
 import type { ResultBrick, PartRow, Result } from "./pipeline.ts";
-import { partFor } from "./parts.ts";
+import { DIRS, partByLdraw } from "./parts.ts";
 import { SOLID } from "./palette.ts";
 import { BRICK_LDU, STUD_LDU } from "./units.ts";
 
+/** An LDraw slope goes down toward -Z, which is our -y. These turn that side to +x, +y, -x and -y. All are rotations. */
+const SLOPE_TURNS = ["0 0 -1 0 1 0 1 0 0", "-1 0 0 0 1 0 0 0 -1", "0 0 1 0 1 0 -1 0 0", "1 0 0 0 1 0 0 0 1"];
+
 /** The origin of an LDraw brick is the center of its top face, below the studs. -Y is up. */
 export function ldrawLine(b: ResultBrick): string {
-  const x = b.x * STUD_LDU + (b.w * STUD_LDU) / 2, z = b.y * STUD_LDU + (b.d * STUD_LDU) / 2, y = -(b.z + 1) * BRICK_LDU;
-  // The long side of every part lies on LDraw X. Turn 90 degrees when ours is on Y.
-  const turn = b.w >= b.d ? "1 0 0 0 1 0 0 0 1" : "0 0 1 0 1 0 -1 0 0";
-  return `1 ${b.color} ${x} ${y} ${z} ${turn} ${b.part}.dat`;
+  let x = b.x + b.w / 2, z = b.y + b.d / 2;
+  // The long side of every brick lies on LDraw X. Turn 90 degrees when ours is on Y.
+  let turn = b.w >= b.d ? "1 0 0 0 1 0 0 0 1" : "0 0 1 0 1 0 -1 0 0";
+  if (b.dir !== undefined) {
+    // The origin of a slope is the middle of its full row, not of the whole part.
+    x -= DIRS[b.dir][0] / 2;
+    z -= DIRS[b.dir][1] / 2;
+    turn = SLOPE_TURNS[b.dir];
+  }
+  return `1 ${b.color} ${x * STUD_LDU} ${-(b.z + 1) * BRICK_LDU} ${z * STUD_LDU} ${turn} ${b.part}.dat`;
 }
 
 export function toLdr(bricks: ResultBrick[], name = "model"): string {
@@ -40,7 +50,7 @@ export function partsList(bricks: ResultBrick[]): PartRow[] {
   for (const b of bricks) {
     const key = `${b.part}/${b.color}`, c = SOLID.get(b.color)!;
     if (!rows.has(key))
-      rows.set(key, { part: b.part, name: partFor(b.w, b.d).name, color_code: b.color, color: c.name, hex: c.hex, quantity: 0, any_color: 0 });
+      rows.set(key, { part: b.part, name: partByLdraw(b.part)!.name, color_code: b.color, color: c.name, hex: c.hex, quantity: 0, any_color: 0 });
     const r = rows.get(key)!;
     r.quantity++;
     r.any_color += +b.interior;
@@ -48,8 +58,28 @@ export function partsList(bricks: ResultBrick[]): PartRow[] {
   return [...rows.values()].sort((a, b) => b.quantity - a.quantity || a.part.localeCompare(b.part) || a.color_code - b.color_code);
 }
 
+const BRICKLINK_COLORS = (JSON.parse(readText("bricklink-colors.json")) as { colors: Record<string, { id: number; name: string }> }).colors;
+
 export function toCsv(result: Result): string {
-  const head = ["ldraw_part", "part_name", "ldraw_color_code", "color_name", "color_hex", "quantity", "of_which_hidden_any_color_works"];
-  const rows = result.stats.parts.map((r) => [r.part, r.name, r.color_code, r.color, r.hex, r.quantity, r.any_color]);
+  const head = ["ldraw_part", "part_name", "ldraw_color_code", "color_name", "color_hex", "quantity", "of_which_hidden_any_color_works", "bricklink_item", "bricklink_color_id"];
+  const rows = result.stats.parts.map((r) =>
+    [r.part, r.name, r.color_code, r.color, r.hex, r.quantity, r.any_color, partByLdraw(r.part)!.bricklink, BRICKLINK_COLORS[r.color_code]?.id ?? ""]);
   return [head, ...rows].map((r) => r.join(",") + "\r\n").join(""); // no value contains a comma or quote
+}
+
+/**
+ * A BrickLink wanted list, for Wanted > Upload on bricklink.com. One lot per part and color.
+ * Bricks that nobody can see are listed per part without a color, which BrickLink reads as "any color".
+ */
+export function toBrickLinkXml(result: Result): string {
+  const lots: string[] = [], hidden = new Map<string, number>();
+  const lot = (item: string, qty: number, color?: number, remark?: string) => lots.push(
+    `<ITEM><ITEMTYPE>P</ITEMTYPE><ITEMID>${item}</ITEMID>${color === undefined ? "" : `<COLOR>${color}</COLOR>`}<MINQTY>${qty}</MINQTY>${remark ? `<REMARKS>${remark}</REMARKS>` : ""}</ITEM>`);
+  for (const r of result.stats.parts) {
+    const item = partByLdraw(r.part)!.bricklink, color = BRICKLINK_COLORS[r.color_code];
+    if (r.any_color) hidden.set(item, (hidden.get(item) ?? 0) + r.any_color);
+    if (r.quantity > r.any_color) lot(item, r.quantity - r.any_color, color?.id, color ? "" : `No BrickLink color known for LDraw color ${r.color_code}`);
+  }
+  for (const [item, qty] of hidden) lot(item, qty, undefined, "Hidden inside, any color");
+  return ["<INVENTORY>", ...lots, "</INVENTORY>", ""].join("\r\n");
 }

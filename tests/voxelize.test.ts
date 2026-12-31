@@ -132,10 +132,16 @@ test("the transform maps the mesh onto the grid", () => {
 });
 
 test("only visible cells carry a color", () => {
-  const v = voxelize(SHAPES.sphere(), 24, PAL), seen = exposed(v.filled, v.dims);
-  v.color.forEach((c, i) => {
-    if (c >= 0 !== !!seen[i] || (c === EMPTY) !== !v.filled[i]) throw new Error(`cell ${i}: color ${c}, visible ${seen[i]}`);
-  });
+  const plain = voxelize(SHAPES.sphere(), 24, PAL, { slopes: false }), sloped = voxelize(SHAPES.sphere(), 24, PAL);
+  expect(sloped.ramp!.some((code) => code > 0)).toBe(true);
+  for (const v of [plain, sloped]) {
+    // You can look past the sloped half of a slope part, so that cell counts as open for its neighbors, and is visible itself.
+    const full = v.filled.map((f, i) => +(f && !v.ramp?.[i])), seen = exposed(full, v.dims);
+    v.color.forEach((c, i) => {
+      const visible = !!seen[i] || !!v.ramp?.[i];
+      if (c >= 0 !== visible || (c === EMPTY) !== !v.filled[i]) throw new Error(`cell ${i}: color ${c}, visible ${visible}`);
+    });
+  }
 });
 
 test.each([1, 2, 3])("hollowing with a shell of %i keeps the outside and limits the ceiling span", (shell) => {

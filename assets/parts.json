@@ -1,6 +1,6 @@
 {
-  "source": "LDraw parts library. Verify with: npm run verify-parts",
-  "notes": "hidden_only: used only where no cell of the brick is visible, because these wide bricks exist in few colors. That is a judgment, LDraw has no availability data.",
+  "source": "LDraw parts library for shapes and LDraw numbers. Verify with: npm run verify-parts",
+  "notes": "hidden_only: used only where no cell of the brick is visible, because these wide bricks exist in few colors. That is a judgment, LDraw has no availability data. bricklink: the BrickLink item number where it differs from the LDraw number. Read from BrickLink set inventories (10273-1, 10218-1, 11011-1) on 2026-12-31. bricklink_unchecked: not seen in those inventories, assumed equal to the LDraw number.",
   "families": {
     "brick": {
       "height_ldu": 24,
@@ -20,11 +20,34 @@
         {"size": [2, 6], "ldraw": "2456", "name": "Brick 2 x 6"},
         {"size": [2, 8], "ldraw": "3007", "name": "Brick 2 x 8"},
         {"size": [2, 10], "ldraw": "3006", "name": "Brick 2 x 10"},
-        {"size": [4, 6], "ldraw": "2356", "name": "Brick 4 x 6", "hidden_only": true},
-        {"size": [4, 10], "ldraw": "6212", "name": "Brick 4 x 10", "hidden_only": true},
-        {"size": [4, 12], "ldraw": "4202", "name": "Brick 4 x 12", "hidden_only": true},
-        {"size": [8, 8], "ldraw": "4201", "name": "Brick 8 x 8", "hidden_only": true},
-        {"size": [8, 16], "ldraw": "4204", "name": "Brick 8 x 16", "hidden_only": true}
+        {"size": [4, 6], "ldraw": "2356", "name": "Brick 4 x 6", "hidden_only": true, "bricklink_unchecked": true},
+        {"size": [4, 10], "ldraw": "6212", "name": "Brick 4 x 10", "hidden_only": true, "bricklink_unchecked": true},
+        {"size": [4, 12], "ldraw": "4202", "name": "Brick 4 x 12", "hidden_only": true, "bricklink_unchecked": true},
+        {"size": [8, 8], "ldraw": "4201", "name": "Brick 8 x 8", "hidden_only": true, "bricklink_unchecked": true},
+        {"size": [8, 16], "ldraw": "4204", "name": "Brick 8 x 16", "hidden_only": true, "bricklink_unchecked": true}
+      ]
+    },
+    "slope": {
+      "about": "Two studs deep: a full row with studs, and a row that slopes down to a 4 LDU lip. width is in studs. In LDraw the low side points to -Z and the origin is on top of the full row.",
+      "parts": [
+        {"width": 1, "ldraw": "3040b", "bricklink": "3040", "name": "Slope 45 2 x 1"},
+        {"width": 2, "ldraw": "3039", "name": "Slope 45 2 x 2"},
+        {"width": 3, "ldraw": "3038", "name": "Slope 45 2 x 3"},
+        {"width": 4, "ldraw": "3037", "name": "Slope 45 2 x 4"}
+      ]
+    },
+    "inverted": {
+      "about": "The same upside down: studs on both rows, and nothing to clip onto under the sloped row.",
+      "parts": [
+        {"width": 1, "ldraw": "3665a", "bricklink": "3665", "name": "Slope 45 2 x 1 Inverted"},
+        {"width": 2, "ldraw": "3660a", "bricklink": "3660", "name": "Slope 45 2 x 2 Inverted"}
+      ]
+    },
+    "round": {
+      "about": "Round bricks with the footprint and studs of the square brick of the same size.",
+      "parts": [
+        {"width": 1, "ldraw": "3062b", "bricklink": "3062", "name": "Brick 1 x 1 Round"},
+        {"width": 2, "ldraw": "3941", "name": "Brick 2 x 2 Round"}
       ]
     }
   }

@@ -19,6 +19,7 @@ const FILES: Record<string, { type: string; saveAs?: string }> = {
   "result.json": { type: "application/json" },
   "model.ldr": { type: "application/x-ldraw", saveAs: "brick-model.ldr" },
   "parts.csv": { type: "text/csv; charset=utf-8", saveAs: "brick-model-parts.csv" },
+  "wanted.xml": { type: "application/xml; charset=utf-8", saveAs: "brick-model-bricklink-wanted-list.xml" },
 };
 
 /** Settings from a form (all text) or from JSON. Missing ones get their default, others are ignored. */
@@ -31,8 +32,9 @@ function readOptions(raw: Record<string, unknown>): Options {
   };
   const up = (raw.up ?? DEFAULTS.up) as Up;
   if (!UPS.includes(up)) throw new PipelineError(`up must be one of ${UPS.join(", ")}.`);
+  const flag = (name: "hollow" | "symmetry" | "slopes") => (raw[name] === undefined ? DEFAULTS[name] : raw[name] === true || raw[name] === "true");
   return {
-    ...DEFAULTS, up, hollow: raw.hollow === true || raw.hollow === "true",
+    ...DEFAULTS, up, hollow: flag("hollow"), symmetry: flag("symmetry"), slopes: flag("slopes"),
     size: num("size", MIN_SIZE, MAX_SIZE, true), shell: num("shell", 1, 6, true), yaw: num("yaw", -360, 360, false),
   };
 }

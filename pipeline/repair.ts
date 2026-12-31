@@ -9,7 +9,7 @@
  */
 import { components, largerThan, type WeakJoint, weakJoints } from "./connectivity.ts";
 import { coords, inside, type Mask, MinHeap, SIDES } from "./grid.ts";
-import { type Brick, type Layout, random, type Swap } from "./layout.ts";
+import { type Brick, type Layout, NO_SOCKET, NO_STUD, random, type Swap } from "./layout.ts";
 import { BEAM_LENGTHS, FOOTPRINTS } from "./parts.ts";
 import { EMPTY, FREE } from "./voxelize.ts";
 
@@ -81,10 +81,11 @@ export class Repairer {
           const brick: Brick = { x, y, z, w, d, color: FREE }, tally = new Map<number, number>(), own = new Set<number>();
           let full = true, visible = 0, mine = 0, others = 0;
           this.eachCell(brick, (i) => {
-            if (ids[i] < 0) { full = false; return; }
+            if (ids[i] < 0 || lay.bricks.get(ids[i])!.kind) { full = false; return; } // slopes stay as they are
             if (group.has(ids[i])) own.add(ids[i]);
             if (req[i] >= 0) { visible++; tally.set(req[i], (tally.get(req[i]) ?? 0) + 1); }
-            for (const j of [z > 0 ? i - s : -1, z < dims[2] - 1 ? i + s : -1]) {
+            // What a plain brick here would clip onto: studs below, sockets above.
+            for (const j of [z > 0 && !(lay.caps[i - s] & NO_STUD) ? i - s : -1, z < dims[2] - 1 && !(lay.caps[i + s] & NO_SOCKET) ? i + s : -1]) {
               if (j < 0 || ids[j] < 0) continue;
               if (group.has(ids[j])) mine++; else others++;
             }
@@ -146,7 +147,7 @@ export class Repairer {
       const { ax, ay, z } = pairs[Math.floor(rng() * pairs.length)], r = 1 + (t % 3);
       const near = lay.inWindow({
         x0: Math.max(ax - r, 0), y0: Math.max(ay - r, 0), x1: Math.min(ax + r + 1, lay.dims[0]), y1: Math.min(ay + r + 1, lay.dims[1]),
-      }, z);
+      }, z).filter((id) => !lay.bricks.get(id)!.kind);
       const token = lay.swap(near, lay.retile(near, z, t % 2, rng, undefined, 8));
       if (accept()) { this.report.retiled++; return true; }
       lay.undo(token);
@@ -167,7 +168,9 @@ export class Repairer {
       const [x, y, z] = coords(dims, i);
       return dirs.some(([a, b, c]) => {
         if (!inside(dims, x + a, y + b, z + c)) return false;
-        const id = ids[this.lay.at(x + a, y + b, z + c)];
+        const j = this.lay.at(x + a, y + b, z + c), id = ids[j];
+        // A brick here would not clip onto the sloped side of a slope.
+        if ((c === 1 && this.lay.caps[j] & NO_SOCKET) || (c === -1 && this.lay.caps[j] & NO_STUD)) return false;
         return id >= 0 && group.has(id) === mine;
       });
     };

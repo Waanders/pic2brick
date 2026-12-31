@@ -3,7 +3,7 @@ import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { RoundedBoxGeometry } from "three/examples/jsm/geometries/RoundedBoxGeometry.js";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
-import { layOut, type BrickLayout } from "./brickLayout";
+import { layOut, type Batch, type BrickLayout } from "./brickLayout";
 import type { Brick, Result } from "./types";
 
 const H = 9.6 / 8;           // brick height in studs
@@ -21,11 +21,40 @@ function studGeometry(count: number): THREE.BufferGeometry {
   return mergeGeometries([wall, cap]).translate(0, STUD_H / 2 - GAP / 2, 0);
 }
 
-/** Draws the 12 edges of every brick of one size. Each brick has its own place and color. */
+/** The side that a slope shows: down to a 4 LDU lip, or the same upside down. x: along the slope, y: up. Both -1..1 and 0..1. */
+const PROFILE = {
+  slope: [[-1, 0], [1, 0], [1, 4 / 24], [0, 1], [-1, 1]],
+  inverted: [[-1, 0], [0, 0], [1, 20 / 24], [1, 1], [-1, 1]],
+} as const;
+
+/** The body of one kind of part, centered, in world orientation. Studs are separate. */
+function bodyGeometry({ w, d, kind, dir }: Batch, detailed: boolean): THREE.BufferGeometry {
+  if (kind === "round") return new THREE.CylinderGeometry(w / 2 - GAP / 2, w / 2 - GAP / 2, H - GAP, detailed ? 32 : 12);
+  if (kind === "slope" || kind === "inverted") {
+    const across = dir! % 2 === 0 ? d : w, [dx, dy] = [[1, 0], [0, 1], [-1, 0], [0, -1]][dir!];
+    const shape = new THREE.Shape(PROFILE[kind].map(([x, y]) => new THREE.Vector2(x * (1 - GAP / 2), (y - 0.5) * (H - GAP))));
+    const g = new THREE.ExtrudeGeometry(shape, { depth: across - GAP, bevelEnabled: false }).translate(0, 0, -(across - GAP) / 2);
+    // The profile runs along the slope, and the part is as wide as it is extruded. A rotation: grid +y is world -z.
+    return g.applyMatrix4(new THREE.Matrix4().set(dx, 0, dy, 0, 0, 1, 0, 0, -dy, 0, dx, 0, 0, 0, 0, 1));
+  }
+  const size = [w - GAP, H - GAP, d - GAP] as const;
+  return detailed ? new RoundedBoxGeometry(...size, 1, 0.045) : new THREE.BoxGeometry(...size);
+}
+
+/** Draws the edges of every brick of one shape. Each brick has its own place and color. */
 const LINES = {
   vertexShader: "attribute vec3 offset; attribute vec3 tint; varying vec3 vTint; void main() { vTint = tint; gl_Position = projectionMatrix * modelViewMatrix * vec4(position + offset, 1.0); }",
   fragmentShader: "uniform float opacity; varying vec3 vTint; void main() { gl_FragColor = vec4(vTint, opacity);\n#include <colorspace_fragment>\n}",
 };
+/** Surfaces sit a hair behind their own outline, so the wireframe on top never flickers. */
+const BEHIND = { polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 };
+
+/** Lines are thin: darker than the brick they outline, or lighter when the brick is nearly black. */
+function lineColor(c: THREE.Color, out: THREE.Color): THREE.Color {
+  const light = 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
+  return light > 0.05 ? out.copy(c).multiplyScalar(0.3) : out.copy(c).lerp(WHITE, 0.3);
+}
+const WHITE = new THREE.Color("#ffffff");
 
 export type Mode = "bricks" | "mesh";
 
@@ -62,10 +91,12 @@ export class Viewer {
     seen: THREE.InstancedMesh[]; // per footprint: the bricks with an open side
     cut: THREE.InstancedMesh[];  // per footprint: the hidden bricks of the top layer, refilled when the layer changes
     open: THREE.InstancedMesh; top: THREE.InstancedMesh; // studs, same idea
-    lines: THREE.Group | null; wires: THREE.LineSegments<THREE.InstancedBufferGeometry>[]; // made when first asked for
+    // The wireframe, made when first asked for. wires outline `seen`, cutWires outline `cut`.
+    lines: THREE.Group | null; wires: THREE.LineSegments<THREE.InstancedBufferGeometry>[]; cutWires: THREE.LineSegments<THREE.InstancedBufferGeometry>[];
     layout: BrickLayout; result: Result; world: THREE.Matrix4;
   } | null = null;
   private mesh: THREE.Group | null = null;
+  private meshWires: THREE.Mesh[] = []; // the triangles of the 3D shape as lines, made when first asked for
   private meshToken = 0;
   private mode: Mode = "bricks";
   private layer = Infinity;
@@ -138,13 +169,12 @@ export class Viewer {
     this.bricks = null;
     if (result) {
       const layout = layOut(result), world = gridToWorld(result.shape), group = new THREE.Group();
-      const material = () => new THREE.MeshStandardMaterial({ roughness: 0.45, metalness: 0 });
+      const material = () => new THREE.MeshStandardMaterial({ roughness: 0.45, metalness: 0, ...BEHIND });
       const detailed = layout.batches.reduce((n, b) => n + b.seen.length, 0) <= DETAILED;
       const m = new THREE.Matrix4(), p = new THREE.Vector3();
       const seen: THREE.InstancedMesh[] = [], cut: THREE.InstancedMesh[] = [];
-      for (const { w, d, seen: bricks, buriedUpTo } of layout.batches) {
-        const size = [w - GAP, H - GAP, d - GAP] as const;
-        const box = detailed ? new RoundedBoxGeometry(...size, 1, 0.045) : new THREE.BoxGeometry(...size);
+      for (const batch of layout.batches) {
+        const { w, d, seen: bricks, buriedUpTo } = batch, box = bodyGeometry(batch, detailed);
         const im = new THREE.InstancedMesh(box, material(), Math.max(bricks.length, 1));
         bricks.forEach((b, i) => im.setMatrixAt(i, m.makeTranslation(p.set(b.x + w / 2, b.y + d / 2, b.z + 0.5).applyMatrix4(world))));
         seen.push(im);
@@ -163,7 +193,7 @@ export class Viewer {
         group.add(im);
       }
       this.scene.add(group);
-      this.bricks = { group, seen, cut, open, top, lines: null, wires: [], layout, result, world };
+      this.bricks = { group, seen, cut, open, top, lines: null, wires: [], cutWires: [], layout, result, world };
       this.paint();
       this.alignMesh();
       this.frame(result.shape);
@@ -171,22 +201,30 @@ export class Viewer {
     this.apply();
   }
 
-  /** The wireframe: one set of lines per footprint. Only made when someone asks for it. */
+  /** The wireframe: the edges of every brick that is drawn, on top of the bricks. Only made when someone asks for it. */
   private makeLines() {
-    const { layout, world } = this.bricks!, lines = new THREE.Group(), p = new THREE.Vector3();
-    // With very many bricks the lines turn see-through, so that dense parts look darker instead of solid.
-    const opacity = Math.min(1, Math.max(0.15, 6000 / layout.bricks.length));
-    const material = new THREE.ShaderMaterial({ ...LINES, uniforms: { opacity: { value: opacity } }, transparent: opacity < 1, depthWrite: opacity === 1 });
-    this.bricks!.wires = layout.batches.map(({ w, d, bricks }) => {
-      const g = new THREE.InstancedBufferGeometry(), offset = new Float32Array(3 * bricks.length);
-      g.setAttribute("position", new THREE.EdgesGeometry(new THREE.BoxGeometry(w - GAP, H - GAP, d - GAP)).getAttribute("position"));
-      bricks.forEach((b, i) => p.set(b.x + w / 2, b.y + d / 2, b.z + 0.5).applyMatrix4(world).toArray(offset, 3 * i));
-      g.setAttribute("offset", new THREE.InstancedBufferAttribute(offset, 3));
-      g.setAttribute("tint", new THREE.InstancedBufferAttribute(new Float32Array(3 * bricks.length), 3));
+    const { layout, world, cut } = this.bricks!, lines = new THREE.Group(), p = new THREE.Vector3();
+    // With very many bricks the lines get fainter, or a model seen from afar would turn black.
+    const drawn = layout.batches.reduce((n, b) => n + b.seen.length, 0), opacity = Math.min(1, Math.max(0.35, 20_000 / drawn));
+    const material = new THREE.ShaderMaterial({ ...LINES, uniforms: { opacity: { value: opacity } }, transparent: opacity < 1, depthWrite: false });
+    const wire = (edges: THREE.BufferAttribute | THREE.InterleavedBufferAttribute, count: number) => {
+      const g = new THREE.InstancedBufferGeometry();
+      g.setAttribute("position", edges);
+      g.setAttribute("offset", new THREE.InstancedBufferAttribute(new Float32Array(3 * count), 3));
+      g.setAttribute("tint", new THREE.InstancedBufferAttribute(new Float32Array(3 * count), 3));
       const l = new THREE.LineSegments(g, material);
       l.frustumCulled = false;
       lines.add(l);
       return l;
+    };
+    layout.batches.forEach((batch, k) => {
+      const { w, d, seen: bricks } = batch;
+      // Never the rounded corners: those would give every edge of a brick two lines.
+      const edges = new THREE.EdgesGeometry(bodyGeometry(batch, batch.kind === "round"), 25).getAttribute("position");
+      const l = wire(edges, Math.max(bricks.length, 1)), offset = l.geometry.getAttribute("offset").array;
+      bricks.forEach((b, i) => p.set(b.x + w / 2, b.y + d / 2, b.z + 0.5).applyMatrix4(world).toArray(offset, 3 * i));
+      this.bricks!.wires.push(l);
+      this.bricks!.cutWires.push(wire(edges, cut[k].instanceMatrix.count));
     });
     this.scene.add(lines);
     this.bricks!.lines = lines;
@@ -200,17 +238,13 @@ export class Viewer {
 
   private paint() {
     if (!this.bricks) return;
-    const { layout, seen, open, wires } = this.bricks, color = this.colors(), dark = new THREE.Color();
+    const { layout, seen, open, wires } = this.bricks, color = this.colors(), line = new THREE.Color();
     layout.batches.forEach((b, k) => {
       b.seen.forEach((br, i) => seen[k].setColorAt(i, color(br)));
       if (seen[k].instanceColor) seen[k].instanceColor.needsUpdate = true;
       const tint = wires[k]?.geometry.getAttribute("tint");
       if (!tint) return;
-      // Lines are thin, so they are drawn darker than the brick, and light colors much darker, to stay visible.
-      b.bricks.forEach((br, i) => {
-        const c = color(br), light = 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
-        dark.copy(c).multiplyScalar(Math.min(0.55, 0.16 / Math.max(light, 1e-6))).toArray(tint.array, 3 * i);
-      });
+      b.seen.forEach((br, i) => lineColor(color(br), line).toArray(tint.array, 3 * i));
       tint.needsUpdate = true;
     });
     for (let i = 0; i < layout.open.data.length / 4; i++) open.setColorAt(i, color(layout.bricks[layout.open.data[4 * i + 3]]));
@@ -221,13 +255,19 @@ export class Viewer {
     const token = ++this.meshToken;
     if (this.mesh) dispose(this.mesh);
     this.mesh = null;
+    this.meshWires = [];
     this.draw();
     if (!url) return;
     const gltf = await new GLTFLoader().loadAsync(url);
     const wrap = new THREE.Group();
     wrap.add(gltf.scene);
     if (token !== this.meshToken) return dispose(wrap);
-    gltf.scene.traverse((o) => { if (o instanceof THREE.Mesh) o.receiveShadow = true; });
+    gltf.scene.traverse((o) => {
+      if (!(o instanceof THREE.Mesh)) return;
+      o.receiveShadow = o.castShadow = true;
+      for (const m of [o.material].flat()) Object.assign(m, BEHIND);
+    });
+    this.meshWires = [];
     this.mesh = wrap;
     this.scene.add(wrap);
     this.alignMesh();
@@ -261,32 +301,39 @@ export class Viewer {
     const wantMesh = this.mode === "mesh" || !this.bricks;
     if (this.mesh) {
       this.mesh.visible = wantMesh;
-      this.mesh.traverse((o) => {
-        if (!(o instanceof THREE.Mesh)) return;
-        o.castShadow = !this.wire;
-        for (const m of [o.material].flat()) m.wireframe = this.wire;
-      });
+      if (this.wire && wantMesh && !this.meshWires.length) {
+        // The same triangles once more, as lines over the shaded surface.
+        const lines = new THREE.MeshBasicMaterial({ color: "#000000", wireframe: true, transparent: true, opacity: 0.35, depthWrite: false });
+        const meshes: THREE.Mesh[] = [];
+        this.mesh.traverse((o) => { if (o instanceof THREE.Mesh) meshes.push(o); });
+        this.meshWires = meshes.map((o) => o.add(new THREE.Mesh(o.geometry, lines)).children.at(-1) as THREE.Mesh);
+      }
+      for (const w of this.meshWires) w.visible = this.wire;
     }
     if (this.bricks) {
       if (this.wire && !wantMesh && !this.bricks.lines) this.makeLines();
-      const { group, seen, cut, open, top, lines, wires, layout, result, world } = this.bricks;
-      group.visible = !wantMesh && !this.wire;
+      const { group, seen, cut, open, top, lines, wires, cutWires, layout, result, world } = this.bricks;
+      group.visible = !wantMesh;
       if (lines) lines.visible = !wantMesh && this.wire;
       const z = Math.min(this.layer, result.shape[2]) - 1;
-      const p = new THREE.Vector3(), m = new THREE.Matrix4(), color = this.colors();
+      const p = new THREE.Vector3(), m = new THREE.Matrix4(), color = this.colors(), line = new THREE.Color();
       layout.batches.forEach((b, k) => {
-        if (wires[k]) wires[k].geometry.instanceCount = b.upTo[z];
         seen[k].count = b.seenUpTo[z];
+        if (wires[k]) wires[k].geometry.instanceCount = b.seenUpTo[z];
         // Hidden bricks show their top while their layer is the top one.
         const from = b.buriedUpTo[z - 1] ?? 0, to = b.buriedUpTo[z];
+        const offset = cutWires[k]?.geometry.getAttribute("offset"), tint = cutWires[k]?.geometry.getAttribute("tint");
         for (let i = from; i < to; i++) {
           const br = b.buried[i];
-          cut[k].setMatrixAt(i - from, m.makeTranslation(p.set(br.x + b.w / 2, br.y + b.d / 2, br.z + 0.5).applyMatrix4(world)));
+          p.set(br.x + b.w / 2, br.y + b.d / 2, br.z + 0.5).applyMatrix4(world);
+          cut[k].setMatrixAt(i - from, m.makeTranslation(p));
           cut[k].setColorAt(i - from, color(br));
+          if (offset && tint) { p.toArray(offset.array, 3 * (i - from)); lineColor(color(br), line).toArray(tint.array, 3 * (i - from)); }
         }
         cut[k].count = to - from;
         cut[k].instanceMatrix.needsUpdate = true;
         if (cut[k].instanceColor) cut[k].instanceColor.needsUpdate = true;
+        if (offset && tint) { cutWires[k].geometry.instanceCount = to - from; offset.needsUpdate = tint.needsUpdate = true; }
       });
       open.count = layout.open.upTo[z];
       // The current top layer shows all of its studs, also those the next layer will cover.

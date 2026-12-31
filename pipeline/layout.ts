@@ -9,8 +9,8 @@
  * kept. Then small bricks and their neighbors are re-tiled, a fixed number of rounds.
  */
 import type { Dims } from "./grid.ts";
-import { FOOTPRINTS } from "./parts.ts";
-import { EMPTY, FREE } from "./voxelize.ts";
+import { DIRS, FOOTPRINTS, INVERTED, INVERTED_WIDTHS, type Kind, PLAIN, SLOPE, SLOPE_WIDTHS } from "./parts.ts";
+import { EMPTY, FREE, type Mirror } from "./voxelize.ts";
 
 const SMALL = 0.5, SEAM = 0.18, LOOSE = 2;
 
@@ -19,7 +19,14 @@ export interface Brick {
   w: number;     // studs along x
   d: number;     // studs along y
   color: number; // palette index, or FREE when every cell is hidden
+  kind?: Kind;   // left out for a plain brick
+  dir?: number;  // slopes only: index into DIRS of the side that is sloped
 }
+/** Is this cell of a slope the sloped one? */
+export const sloped = (b: Brick, x: number, y: number) =>
+  b.dir === 0 ? x === b.x + 1 : b.dir === 2 ? x === b.x : b.dir === 1 ? y === b.y + 1 : y === b.y;
+/** Bits in Layout.caps. */
+export const NO_STUD = 1, NO_SOCKET = 2;
 /** x0, y0 inclusive, x1, y1 exclusive. */
 export interface Win { x0: number; y0: number; x1: number; y1: number }
 export interface Swap { old: [number, Brick][]; added: number[] }
@@ -27,6 +34,7 @@ export interface Swap { old: [number, Brick][]; added: number[] }
 export interface Fits { n: number; nx: number; todo: number; m: number; cands: Int32Array; base: Float32Array }
 /** Footprint sizes as plain number arrays, for the inner loops. */
 const FW = Int32Array.from(FOOTPRINTS, (f) => f[0]), FD = Int32Array.from(FOOTPRINTS, (f) => f[1]), HIDDEN = Uint8Array.from(FOOTPRINTS, (f) => +f[2]);
+const WIDE = new Set(FOOTPRINTS.filter((f) => f[2]).map(([w, d]) => `${w}x${d}`));
 export type Rng = () => number;
 
 /** mulberry32: small, fast, and the same on every machine. */
@@ -45,20 +53,62 @@ export class Layout {
   readonly dims: Dims;
   req: Int16Array;           // required color per cell: palette index, FREE or EMPTY
   ids: Int32Array;           // brick id per cell, -1 where empty
+  caps: Uint8Array;          // per cell: NO_STUD on top, NO_SOCKET underneath (the sloped side of a slope)
   bricks = new Map<number, Brick>();
   nextId = 0;
+  /** Set when the model is its own mirror image: tiling then places bricks in mirrored pairs. */
+  readonly mirror: Mirror | undefined;
 
-  constructor(req: Int16Array, dims: Dims) {
+  constructor(req: Int16Array, dims: Dims, mirror?: Mirror) {
     this.dims = dims;
     this.req = req;
     this.ids = new Int32Array(req.length).fill(-1);
+    this.caps = new Uint8Array(req.length);
+    this.mirror = mirror;
   }
 
   at(x: number, y: number, z: number) { return x + this.dims[0] * (y + this.dims[1] * z); }
   whole(): Win { return { x0: 0, y0: 0, x1: this.dims[0], y1: this.dims[1] }; }
 
   private stamp(b: Brick, id: number) {
-    for (let y = b.y; y < b.y + b.d; y++) for (let x = b.x; x < b.x + b.w; x++) this.ids[this.at(x, y, b.z)] = id;
+    const cap = id < 0 ? 0 : b.kind === SLOPE ? NO_STUD : b.kind === INVERTED ? NO_SOCKET : 0;
+    for (let y = b.y; y < b.y + b.d; y++)
+      for (let x = b.x; x < b.x + b.w; x++) {
+        const i = this.at(x, y, b.z);
+        this.ids[i] = id;
+        this.caps[i] = b.dir !== undefined && sloped(b, x, y) ? cap : 0;
+      }
+  }
+  /** Do the brick in cell i and the one in the cell above clip together? */
+  holds(i: number): boolean {
+    const j = i + this.dims[0] * this.dims[1];
+    return this.ids[i] >= 0 && this.ids[j] >= 0 && !(this.caps[i] & NO_STUD) && !(this.caps[j] & NO_SOCKET);
+  }
+
+  /** The mirror image of a brick. Only call this on a layout that has a mirror. */
+  mirrored(b: Brick): Brick {
+    const { axis, sum } = this.mirror!, out = { ...b };
+    if (axis === 0) out.x = sum - b.x - b.w + 1; else out.y = sum - b.y - b.d + 1;
+    if (b.dir !== undefined && b.dir % 2 === axis) out.dir = (b.dir + 2) % 4;
+    return out;
+  }
+  /** The id of the brick that is the exact mirror image of this one (itself, when it sits on the mirror), or -1. */
+  twin(id: number): number {
+    const b = this.bricks.get(id)!, m = this.mirrored(b), [nx, ny] = this.dims;
+    if (m.x < 0 || m.y < 0 || m.x + m.w > nx || m.y + m.d > ny) return -1;
+    const other = this.ids[this.at(m.x, m.y, m.z)], t = this.bricks.get(other);
+    return t && t.x === m.x && t.y === m.y && t.w === m.w && t.d === m.d && (t.kind ?? PLAIN) === (b.kind ?? PLAIN) && t.dir === m.dir ? other : -1;
+  }
+  /** The color a plain brick would need here: FREE, a palette index, or undefined when it cannot be one brick. */
+  colorFor(b: Brick, hiddenOnly = false): number | undefined {
+    let color = FREE;
+    for (let y = b.y; y < b.y + b.d; y++)
+      for (let x = b.x; x < b.x + b.w; x++) {
+        const c = this.req[this.at(x, y, b.z)];
+        if (c === EMPTY || (c >= 0 && (hiddenOnly || (color >= 0 && c !== color)))) return undefined;
+        if (c >= 0) color = c;
+      }
+    return color;
   }
   private drop(id: number): Brick {
     const b = this.bricks.get(id)!;
@@ -109,7 +159,7 @@ export class Layout {
     for (let y = b.y; y < b.y + b.d; y++)
       for (let x = b.x; x < b.x + b.w; x++) {
         const i = this.at(x, y, b.z);
-        if ((b.z > 0 && this.ids[i - s] >= 0) || (b.z < this.dims[2] - 1 && this.ids[i + s] >= 0)) return true;
+        if ((b.z > 0 && this.holds(i - s)) || (b.z < this.dims[2] - 1 && this.holds(i))) return true;
       }
     return false;
   }
@@ -230,37 +280,74 @@ export class Layout {
       for (let k = 1; k < first.length; k++) first[k] += first[k - 1];
       for (let q = 0; q < m; q++) order[first[high - scores[q]]++] = cands[q];
     }
-    const taken = new Uint8Array(n), out: Brick[] = [];
+    const taken = new Uint8Array(n), out: Brick[] = [], ny = n / nx;
     let { todo } = fits;
+    const place = (x: number, y: number, w: number, d: number, color: number) => {
+      for (let j = 0; j < d; j++) taken.fill(1, x + nx * (y + j), x + nx * (y + j) + w);
+      out.push({ x: win.x0 + x, y: win.y0 + y, z, w, d, color });
+      todo -= w * d;
+    };
+    /** The color of a brick here, or undefined when it cannot be placed. */
+    const colorAt = (x: number, y: number, w: number, d: number, hiddenOnly: number): number | undefined => {
+      let color = FREE;
+      for (let j = 0; j < d; j++)
+        for (let i = 0; i < w; i++) {
+          const k = x + i + nx * (y + j), c = need[k];
+          if (taken[k] || c === EMPTY || (c >= 0 && (hiddenOnly || (color >= 0 && c !== color)))) return undefined;
+          if (c >= 0) color = c;
+        }
+      return color;
+    };
+    // With a mirror, x + its mirror image = mx (and the same for y), in window cells.
+    const { mirror } = this, mx = mirror?.axis === 0 ? mirror.sum - 2 * win.x0 : NaN, my = mirror?.axis === 1 ? mirror.sum - 2 * win.y0 : NaN;
+    // Only when the window holds some of its own mirror image is there anything to pair up.
+    const paired = mirror !== undefined && (mirror.axis === 0 ? mx >= 0 && mx <= 2 * (nx - 1) : my >= 0 && my <= 2 * (ny - 1));
+    // First pass: only bricks that go in together with their mirror image, or that lie centered on the mirror.
+    // What cannot be placed that way waits for the second pass, so that one odd cell does not set off a whole odd layer.
+    const later: number[] = [];
     for (let q = 0; q < m && todo > 0; q++) {
       const c = order[q], cell = c % n;
       if (taken[cell]) continue;
       const s = (c - cell) / n, w = FW[s], d = FD[s], x = cell % nx, y = (cell - x) / nx;
-      let color = FREE, free = true;
-      for (let j = 0; j < d && free; j++)
-        for (let i = 0; i < w; i++) {
-          const k = cell + i + nx * j;
-          if (taken[k]) { free = false; break; }
-          if (need[k] !== FREE) color = need[k];
+      const color = colorAt(x, y, w, d, 0); // fits() already checked everything but `taken`
+      if (color === undefined) continue;
+      if (paired) {
+        const tx = mirror.axis === 0 ? mx - x - w + 1 : x, ty = mirror.axis === 1 ? my - y - d + 1 : y;
+        if (tx !== x || ty !== y) {
+          const twin = tx >= 0 && ty >= 0 && tx + w <= nx && ty + d <= ny ? colorAt(tx, ty, w, d, HIDDEN[s]) : undefined;
+          if (twin === undefined) later.push(c);
+          else if (Math.abs(tx - x) >= w || Math.abs(ty - y) >= d) { place(x, y, w, d, color); place(tx, ty, w, d, twin); }
+          // Otherwise it lies off-center across the mirror: a centered brick will take these cells.
+          continue;
         }
-      if (!free) continue;
-      for (let j = 0; j < d; j++) taken.fill(1, cell + nx * j, cell + nx * j + w);
-      out.push({ x: win.x0 + x, y: win.y0 + y, z, w, d, color });
-      todo -= w * d;
+      }
+      place(x, y, w, d, color);
+    }
+    for (let q = 0; q < later.length && todo > 0; q++) {
+      const c = later[q], cell = c % n, s = (c - cell) / n, w = FW[s], d = FD[s], x = cell % nx, y = (cell - x) / nx;
+      const color = colorAt(x, y, w, d, 0);
+      if (color !== undefined) place(x, y, w, d, color);
     }
     return out;
   }
 
   /** New bricks for the cells of the given bricks of one layer, except where skip covers them. */
   retile(ids: readonly number[], z: number, along = 0, rng?: Rng, skip?: Brick, jitter?: number): Brick[] {
-    const win = this.window(ids), nx = win.x1 - win.x0, need = new Int16Array(nx * (win.y1 - win.y0)).fill(EMPTY);
-    for (const id of ids) {
-      const b = this.bricks.get(id)!;
+    return this.cover(ids.map((id) => this.bricks.get(id)!), z, along, rng, skip, jitter);
+  }
+  /** The same for footprints that need not be bricks of this layout. */
+  cover(bricks: readonly Brick[], z: number, along = 0, rng?: Rng, skip?: Brick, jitter?: number): Brick[] {
+    const win: Win = { x0: Infinity, y0: Infinity, x1: 0, y1: 0 };
+    for (const b of bricks) {
+      win.x0 = Math.min(win.x0, b.x); win.y0 = Math.min(win.y0, b.y);
+      win.x1 = Math.max(win.x1, b.x + b.w); win.y1 = Math.max(win.y1, b.y + b.d);
+    }
+    const nx = win.x1 - win.x0, need = new Int16Array(nx * (win.y1 - win.y0)).fill(EMPTY);
+    for (const b of bricks)
       for (let y = b.y; y < b.y + b.d; y++)
         for (let x = b.x; x < b.x + b.w; x++)
           if (!skip || x < skip.x || y < skip.y || x >= skip.x + skip.w || y >= skip.y + skip.d)
             need[x - win.x0 + nx * (y - win.y0)] = this.req[this.at(x, y, z)];
-    }
     return this.tile(need, win, z, along, rng, jitter);
   }
 
@@ -275,12 +362,84 @@ export class Layout {
   }
 }
 
-export interface BuildOptions { seed?: number; tries?: number; rounds?: number; progress?: (f: number) => void }
+export interface BuildOptions {
+  seed?: number; tries?: number; rounds?: number; progress?: (f: number) => void;
+  /** Per cell: 0, 1 + direction for a slope, 5 + direction for an inverted slope. See voxelize. */
+  ramp?: Uint8Array;
+  mirror?: Mirror;
+}
 
-export function build(req: Int16Array, dims: Dims, { seed = 0, tries = 6, rounds = 12, progress }: BuildOptions = {}): Layout {
-  const rng = random(seed), lay = new Layout(req, dims), whole = lay.whole(), area = dims[0] * dims[1];
+/** Cut a row of `length` studs into parts of the given widths (widest first in the list). */
+function cut(length: number, widths: readonly number[], lead = 0): number[] {
+  const out: number[] = [];
+  if (lead > 0 && lead < length) { out.push(lead); length -= lead; }
+  while (length > 0) {
+    const w = widths.find((v) => v <= length)!;
+    out.push(w);
+    length -= w;
+  }
+  return out;
+}
+
+/**
+ * Slope parts for the sloped cells of one layer. Cells side by side that face the same way and
+ * have the same color share a part. A cell that cannot get one stays an ordinary cell.
+ */
+function slopes(lay: Layout, ramp: Uint8Array, z: number): Brick[] {
+  const [nx, ny] = lay.dims, { req, mirror } = lay, out: Brick[] = [], used = new Uint8Array(nx * ny);
+  const inside = (x: number, y: number) => x >= 0 && y >= 0 && x < nx && y < ny;
+  /** The color of a slope whose sloped cell is here, or undefined when there cannot be one. */
+  const color = (x: number, y: number, code: number): number | undefined => {
+    const [dx, dy] = DIRS[(code - 1) % 4], hx = x - dx, hy = y - dy;
+    if (!inside(hx, hy) || used[x + nx * y] || used[hx + nx * hy]) return undefined;
+    const low = req[lay.at(x, y, z)], high = req[lay.at(hx, hy, z)];
+    if (low === EMPTY || high === EMPTY || ramp[lay.at(hx, hy, z)] || (low >= 0 && high >= 0 && low !== high)) return undefined;
+    return low >= 0 ? low : high;
+  };
+  // Slopes that face along x first, then those along y: an order that is the same seen in a mirror.
+  for (const facing of [0, 1])
+  for (let y = 0; y < ny; y++)
+    for (let x = 0; x < nx; x++) {
+      const code = ramp[lay.at(x, y, z)], first = code && (code - 1) % 2 === facing ? color(x, y, code) : undefined;
+      if (first === undefined) continue;
+      const dir = (code - 1) % 4, kind = code > 4 ? INVERTED : SLOPE, [dx, dy] = DIRS[dir], along = dir % 2 === 0 ? 1 : 0; // the row runs along y or x
+      let n = 1;
+      while (inside(x + (1 - along) * n, y + along * n) && ramp[lay.at(x + (1 - along) * n, y + along * n, z)] === code
+        && color(x + (1 - along) * n, y + along * n, code) === first) n++;
+      // Cut the row the same way on both sides of a mirror: from the middle when it lies across it, otherwise from the end nearest to it.
+      const widths = kind === SLOPE ? SLOPE_WIDTHS : INVERTED_WIDTHS, start = along ? y : x;
+      let pieces: number[];
+      if (mirror?.axis === along && 2 * start + n - 1 === mirror.sum) {
+        const mid = widths.find((w) => w % 2 === 0 && w <= n) ?? 0, side = cut((n - mid) / 2, widths);
+        pieces = [...side.toReversed(), ...(mid ? [mid] : []), ...side];
+      } else {
+        pieces = cut(n, widths, z % 2 && n > widths[0] ? widths[0] >> 1 : 0);
+        if (mirror?.axis === along && 2 * start + n - 1 < mirror.sum) pieces.reverse();
+      }
+      let at = 0;
+      for (const len of pieces) {
+        const px = x + (1 - along) * at, py = y + along * at; // the first sloped cell of this part
+        const b: Brick = along
+          ? { x: Math.min(px, px - dx), y: py, z, w: 2, d: len, color: first, kind, dir }
+          : { x: px, y: Math.min(py, py - dy), z, w: len, d: 2, color: first, kind, dir };
+        for (let j = b.y; j < b.y + b.d; j++) used.fill(1, b.x + nx * j, b.x + b.w + nx * j);
+        out.push(b);
+        at += len;
+      }
+    }
+  return out;
+}
+
+export function build(req: Int16Array, dims: Dims, { seed = 0, tries = 6, rounds = 12, progress, ramp, mirror }: BuildOptions = {}): Layout {
+  const rng = random(seed), lay = new Layout(req, dims, mirror), whole = lay.whole(), area = dims[0] * dims[1];
   for (let z = 0; z < dims[2]; z++) {
-    const need = req.subarray(z * area, (z + 1) * area), fits = lay.fits(need, whole, z);
+    const need = req.slice(z * area, (z + 1) * area);
+    if (ramp) {
+      const parts = slopes(lay, ramp, z);
+      for (const b of parts) for (let y = b.y; y < b.y + b.d; y++) need.fill(EMPTY, b.x + dims[0] * y, b.x + b.w + dims[0] * y);
+      lay.swap([], parts);
+    }
+    const fits = lay.fits(need, whole, z);
     let best: Brick[] = [], bestE = Infinity;
     for (let t = 0; t < tries; t++) {
       // Alternate the main direction per layer. The first two tries are plain, the rest jittered.
@@ -294,17 +453,43 @@ export function build(req: Int16Array, dims: Dims, { seed = 0, tries = 6, rounds
   }
 
   // Polish: re-tile around small bricks, keep any change that does not make it worse.
+  const plain = (ids: number[]) => ids.filter((id) => !lay.bricks.get(id)!.kind);
+  const overlap = (a: Win, b: Win) => a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1;
+  /** Re-tile one group. Returns false when that made it worse and was undone. */
+  const polish = (group: number[], z: number): boolean => {
+    const near = lay.window(group, 1), before = lay.energy(near, z);
+    const token = lay.swap(group, lay.retile(group, z, rng() < 0.5 ? 0 : 1, rng));
+    if (lay.energy(near, z) <= before + 1e-9) return true;
+    lay.undo(token);
+    return false;
+  };
+  /** The same, and the mirror image of the group gets the mirror image of the new bricks. */
+  const polishBoth = (group: number[], z: number) => {
+    const twins = group.map((id) => lay.twin(id));
+    if (twins.includes(-1)) return polish(group, z); // this spot is not its own mirror image
+    const both = [...new Set([...group, ...twins])];
+    if (both.length < 2 * group.length || overlap(lay.window(group, 1), lay.window(twins, 1))) return polish(both, z); // tile() keeps it mirrored
+    const a = lay.window(group, 1), b = lay.window(twins, 1), before = lay.energy(a, z) + lay.energy(b, z);
+    const along = rng() < 0.5 ? 0 : 1, fresh = lay.retile(group, z, along, rng), image: Brick[] = [], odd: Brick[] = [];
+    for (const f of fresh) {
+      const m = lay.mirrored(f), color = lay.colorFor(m, WIDE.has(`${m.w}x${m.d}`));
+      if (color === undefined) odd.push(m); else image.push({ ...m, color });
+    }
+    if (odd.length) image.push(...lay.cover(odd, z, along, rng)); // where the colors differ on the other side, those cells get their own bricks
+    const token = lay.swap(both, [...fresh, ...image]);
+    if (lay.energy(a, z) + lay.energy(b, z) <= before + 1e-9) return true;
+    lay.undo(token);
+    return false;
+  };
   for (let round = 0; round < rounds; round++) {
-    const small = [...lay.bricks].filter(([, b]) => b.w * b.d <= 2).map(([id]) => id);
+    const small = [...lay.bricks].filter(([, b]) => !b.kind && b.w * b.d <= 2).map(([id]) => id);
     small.forEach((id, k) => {
       const b = lay.bricks.get(id);
       if (!b) return;
       if (k % 1000 === 0) progress?.(0.6 + (0.4 * (round + k / small.length)) / rounds);
-      const group = lay.inWindow(lay.window([id], 1), b.z);
+      const group = plain(lay.inWindow(lay.window([id], 1), b.z));
       if (group.length < 2) return;
-      const near = lay.window(group, 1), before = lay.energy(near, b.z);
-      const token = lay.swap(group, lay.retile(group, b.z, rng() < 0.5 ? 0 : 1, rng));
-      if (lay.energy(near, b.z) > before + 1e-9) lay.undo(token);
+      if (mirror) polishBoth(group, b.z); else polish(group, b.z);
     });
   }
   return lay;

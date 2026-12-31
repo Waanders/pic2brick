@@ -1,4 +1,4 @@
-import { CircleAlert, Download } from "lucide-react";
+import { CircleAlert, Download, ShoppingCart } from "lucide-react";
 import { fileUrl } from "./api";
 import { SizeFields } from "./SizeFields";
 import type { Options, Result } from "./types";
@@ -22,10 +22,13 @@ export function ResultPanel({ id, result, options, busy, error, highlight, set, 
         <div><dt>Size</dt><dd>{d.width} × {d.depth} × {d.height} cm</dd></div>
         <div><dt>Holds together</dt><dd className={s.single_connected && !weak ? "" : "warn"}>{connected}</dd></div>
         <div><dt>Stands up</dt><dd className={s.stable ? "" : "warn"}>{s.stable ? "Yes" : "May tip over"}</dd></div>
+        {s.symmetry && <div><dt>Mirrored</dt><dd>{Math.round(100 * s.symmetry.twins)}% of the bricks</dd></div>}
       </dl>
       <div className="downloads">
         <a className="btn primary large" href={fileUrl(id, "model.ldr")} download><Download size={16} aria-hidden />Building file</a>
         <a className="btn large" href={fileUrl(id, "parts.csv")} download><Download size={16} aria-hidden />Parts list</a>
+        <a className="btn large" href={fileUrl(id, "wanted.xml")} download><ShoppingCart size={16} aria-hidden />Order list for BrickLink</a>
+        <small>To order the bricks, upload the order list at bricklink.com under Wanted, Upload. Nothing is ordered from here.</small>
       </div>
       {error && <p className="alert bad" role="alert"><CircleAlert size={16} aria-hidden />{error}</p>}
 
@@ -54,6 +57,8 @@ export function ResultPanel({ id, result, options, busy, error, highlight, set, 
             <label className="select">Side that points up
               <select value={options.up} onChange={(e) => set({ up: e.target.value as Options["up"] })}>{UPS.map(([v, t]) => <option key={v} value={v}>{t}</option>)}</select>
             </label>
+            <Switch label="Mirror the two halves" hint="When the shape is nearly the same left and right" checked={options.symmetry} onChange={(symmetry) => set({ symmetry })} />
+            <Switch label="Slopes and round bricks" hint="Smoother, with more kinds of parts" checked={options.slopes} onChange={(slopes) => set({ slopes })} />
             <button className="btn large" onClick={rebuild}>Rebuild</button>
             <small>Keeps the same 3D shape, so it costs nothing.</small>
           </fieldset>

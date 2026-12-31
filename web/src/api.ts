@@ -21,7 +21,7 @@ async function call<T>(url: string, init?: RequestInit): Promise<T> {
   throw new ApiError(text, r.status);
 }
 
-export const fileUrl = (id: string, name: "mesh.glb" | "result.json" | "model.ldr" | "parts.csv") => `/api/jobs/${id}/${name}`;
+export const fileUrl = (id: string, name: "mesh.glb" | "result.json" | "model.ldr" | "parts.csv" | "wanted.xml") => `/api/jobs/${id}/${name}`;
 export const getConfig = () => call<Config>("/api/config");
 export const getJob = (id: string) => call<Job>(`/api/jobs/${id}`);
 export const getResult = (id: string) => call<Result>(fileUrl(id, "result.json"));
