@@ -105,7 +105,7 @@ Parts are listed in `assets/parts.json`. The rules for mirroring, slopes and rou
 - **Mirroring.** Only a mirror plane along the grid is found, so turn a model that stands at an angle with the Turn slider. Only one plane is used, also when a shape has two. Because the plane lies between two studs, a thin part on the middle line (an antenna, a nose) comes out 2 studs wide. On the sample models at 64 studs, 87 to 100% of the bricks have a mirror image. The rest is mostly where the two sides of the source differ, and a few bricks that the repair step moved.
 - **Slopes.** All slope parts have one steepness, one stud for every brick of height. Flatter and steeper sides still get steps. A model with slopes has 20 to 50% more parts than the same model without (measured on the samples), because slope parts are small.
 - **Building order.** A brick with nothing underneath has to be clipped to the layer above first. The building notes say how many there are. Upside-down slopes add to that number.
-- **Changes to the shape.** To hold a model together, some cells may be recolored and some bricks added. Both are always reported.
+- **Changes to the shape.** To hold a model together, some cells may be recolored and some bricks added. Both are always reported. A slope next to a loose part may also be replaced by plain bricks, which is not reported separately.
 
 ## Sources
 

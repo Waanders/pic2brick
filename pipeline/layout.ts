@@ -337,6 +337,7 @@ export class Layout {
   }
   /** The same for footprints that need not be bricks of this layout. */
   cover(bricks: readonly Brick[], z: number, along = 0, rng?: Rng, skip?: Brick, jitter?: number): Brick[] {
+    if (!bricks.length) return [];
     const win: Win = { x0: Infinity, y0: Infinity, x1: 0, y1: 0 };
     for (const b of bricks) {
       win.x0 = Math.min(win.x0, b.x); win.y0 = Math.min(win.y0, b.y);

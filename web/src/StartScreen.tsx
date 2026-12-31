@@ -5,10 +5,12 @@ import type { Config, Options } from "./types";
 
 interface Props {
   config: Config | null; photo: File | null; preview: string; options: Options; error: string; sending: boolean;
+  /** Set when placing bricks failed after the 3D shape was made: build again from that shape, without paying for it twice. */
+  retry?: () => void;
   choose: (f?: File) => void; set: (o: Partial<Options>) => void; make: () => void; trySample: (name: string) => void;
 }
 
-export function StartScreen({ config, photo, preview, options, error, sending, choose, set, make, trySample }: Props) {
+export function StartScreen({ config, photo, preview, options, error, sending, retry, choose, set, make, trySample }: Props) {
   const [dragging, setDragging] = useState(false);
   const picker = useRef<HTMLInputElement>(null);
   return (
@@ -34,6 +36,7 @@ export function StartScreen({ config, photo, preview, options, error, sending, c
       </fieldset>
 
       {error && <p className="alert bad" role="alert"><CircleAlert size={16} aria-hidden />{error}</p>}
+      {retry && <button className="btn large" disabled={sending} onClick={retry}>Try again with the same 3D shape</button>}
       {config?.demo && (
         <p className="alert"><CircleAlert size={16} aria-hidden />Demo mode: no 3D service is connected, so your photo is not used. You get a sample model instead.</p>
       )}

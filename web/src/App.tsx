@@ -138,6 +138,7 @@ export function App() {
         </div>
       ) : (
         <StartScreen config={config} photo={photo} preview={preview} options={options} error={error || failed} sending={sending}
+          retry={failed && current?.mesh_ready ? () => start(() => rebuildJob(current.id, options)) : undefined}
           choose={choose} set={set} make={() => start(() => createJob({ photo: photo! }, options))}
           trySample={(n) => start(() => createJob({ sample: n }, options))} />
       )}

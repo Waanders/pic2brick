@@ -2,7 +2,9 @@ import { expect, test } from "vitest";
 import { parseLdr, toCsv } from "../pipeline/export.ts";
 import { isWeak, weakJoints } from "../pipeline/connectivity.ts";
 import { Layout } from "../pipeline/layout.ts";
+import { SLOPE } from "../pipeline/parts.ts";
 import { bricksFromVoxels } from "../pipeline/pipeline.ts";
+import { Repairer } from "../pipeline/repair.ts";
 import { checkAll, grid } from "./helpers.ts";
 
 test("a floating island gets supports", () => {
@@ -56,6 +58,17 @@ test("a brick on the ground under one large brick is not a weak joint", () => {
   const hang = new Layout(new Int16Array(16 * 8 * 2).fill(-1), [16, 8, 2]);
   hang.swap([], [{ x: 0, y: 0, z: 0, w: 1, d: 1, color: 0 }, { x: 0, y: 0, z: 1, w: 8, d: 8, color: 0 }]);
   expect(weakJoints(hang).map((j) => [j.studs, j.cells])).toEqual([[1, 64]]);
+});
+
+test("loose slopes with no plain brick near them are joined, by making them plain bricks", () => {
+  // Two slopes back to back on the ground, with nothing above to hold them together.
+  const lay = new Layout(new Int16Array(4).fill(0), [4, 1, 1]);
+  lay.swap([], [{ x: 0, y: 0, z: 0, w: 2, d: 1, color: 0, kind: SLOPE, dir: 2 }, { x: 2, y: 0, z: 0, w: 2, d: 1, color: 0, kind: SLOPE, dir: 0 }]);
+  const fix = new Repairer(lay);
+  fix.run();
+  expect(fix.report).toMatchObject({ components_before: 2, components_after: 1 });
+  expect([...lay.bricks.values()].some((b) => b.kind)).toBe(false); // the slopes became plain bricks, which can hold each other
+  expect(lay.retile([], 0)).toEqual([]);
 });
 
 test("a tippy model is flagged", () => {

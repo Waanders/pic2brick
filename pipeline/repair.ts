@@ -126,7 +126,8 @@ export class Repairer {
   private tryBridge(group: Set<number>, accept: () => boolean, budget: number, perPair: number, variants: number): boolean {
     const pairs = this.pairs(group);
     for (const recolor of [false, true]) {
-      if (recolor && this.tryShake(pairs, accept, 40 * (variants - 1))) return true;
+      // First with the slopes left alone. If that fails, a slope at the border may become plain bricks: holding together matters more.
+      if (recolor && (this.tryShake(pairs, accept, 40 * (variants - 1)) || this.tryShake(pairs, accept, 40 * (variants - 1), true))) return true;
       const options = pairs.flatMap((p) => this.bridges(group, p, recolor).slice(0, perPair));
       if (recolor) options.sort((p, q) => p.recolored - q.recolored || q.brick.w * q.brick.d - p.brick.w * p.brick.d);
       const unique = [...new Map(options.map((o) => [Object.values(o.brick).join(), o.brick])).values()].slice(0, budget);
@@ -140,14 +141,18 @@ export class Repairer {
     return false;
   }
 
-  /** Randomly re-tile small areas along the border. Finds fixes that need several bricks to change at once. */
-  private tryShake(pairs: Pair[], accept: () => boolean, tries: number): boolean {
+  /**
+   * Randomly re-tile small areas along the border. Finds fixes that need several bricks to change at once.
+   * With slopes: slopes and round bricks in the area are replaced by plain bricks too.
+   */
+  private tryShake(pairs: Pair[], accept: () => boolean, tries: number, slopes = false): boolean {
     const { lay } = this, rng = random(tries);
     for (let t = 0; t < tries && pairs.length; t++) {
       const { ax, ay, z } = pairs[Math.floor(rng() * pairs.length)], r = 1 + (t % 3);
       const near = lay.inWindow({
         x0: Math.max(ax - r, 0), y0: Math.max(ay - r, 0), x1: Math.min(ax + r + 1, lay.dims[0]), y1: Math.min(ay + r + 1, lay.dims[1]),
-      }, z).filter((id) => !lay.bricks.get(id)!.kind);
+      }, z).filter((id) => slopes || !lay.bricks.get(id)!.kind);
+      if (!near.length) continue; // only slopes and round bricks here
       const token = lay.swap(near, lay.retile(near, z, t % 2, rng, undefined, 8));
       if (accept()) { this.report.retiled++; return true; }
       lay.undo(token);
