@@ -10,7 +10,8 @@
  * Two things make the result look built rather than sampled. A model that is nearly its own
  * mirror image is put with its mirror plane on a cell border, and both halves are made equal.
  * And a cell that the surface cuts through at a slant is marked as sloped, so that it can
- * become a slope part instead of a full or a missing cube.
+ * become a slope part instead of a full or a missing cube. A top that ends partway up a cell
+ * is marked for plates (a third of a brick each), or for a small slope where it leans.
  */
 import { PipelineError } from "./errors.ts";
 import { at, cellCount, coords, count, dilate, type Dims, exposed, inside as within, label, type Mask, MinHeap, SIX } from "./grid.ts";
@@ -41,8 +42,15 @@ export interface VoxelModel {
   color: Int16Array;     // palette index, EMPTY or FREE
   meshToGrid: Matrix;    // input mesh coordinates to grid cells
   warnings: string[];
-  /** Per cell: 0, or 1 + d for a cell that slopes down toward DIRS[d], or 5 + d for one that is cut away underneath. */
+  /**
+   * Per cell: 0, or 1 + d for a cell that slopes down toward DIRS[d], or 5 + d for one that is cut away underneath.
+   * 9 + d: a small slope, two thirds of a brick high, that is a whole part by itself.
+   * 13 + d: the cell diagonally across a corner slope, which goes down toward DIRS[d] and DIRS[(d + 1) % 4]. 17 + d: the same upside down.
+   * The two cells beside it carry the codes of ordinary slopes.
+   */
   ramp?: Uint8Array;
+  /** Per cell: 0, or how many plates (1 or 2) it holds instead of a whole brick. Only at the top of a column. */
+  plates?: Uint8Array;
   /** Filled cells that the mesh fills for less than 85%: a round brick fits these better than a square one. */
   soft?: Mask;
   /** Set when both halves were made equal. match: how alike they were before that, 0 to 1. */
@@ -333,6 +341,8 @@ const MIRROR_MATCH = 0.8;
 const ROUND_COVER = 0.9;
 /** A cell this full fits a slope part (58% full) better than an empty or a full cell. */
 const SLOPE_FILL = [0.29, 0.79] as const;
+/** The cell diagonally across a corner slope is a third full on a pyramid. With less than this in it, there is no corner there. */
+const CORNER_FILL = 0.08;
 
 /**
  * Where a mirror plane across one axis fits the surface best, from a blurred histogram of the surface points.
@@ -462,12 +472,15 @@ function findSlopes(filled: Mask, frac: Float32Array, d: Dims, stats: (i: number
   const STEP = [1, nx, -1, -nx], ORDER = [0, 2, 1, 3];
   const layer = (z: number, kind: 1 | 2) => {
     const picks = new Map<number, { cell: number; dir: number; fit: number }>(); // by the full cell they need
+    const wants = new Map<number, { cell: number; dir: number }[]>(), asked = new Set<number>(); // every sloped cell that could use that full cell
+    /** A slope sits on a full cell with nothing above it. An upside-down one hangs under a full cell with nothing below it. */
+    const sits = (c: number) => (kind === 1 ? (z === 0 || full(c - area)) && (z === nz - 1 || !filled[c + area]) : z < nz - 1 && full(c + area) && z > 0 && !filled[c - area] && !ramp[c - area]);
     for (let c = z * area; c < (z + 1) * area; c++) {
-      if (cand[c] !== kind) continue;
-      const x = c % nx, y = ((c - x) / nx) % ny, below = c - area, above = c + area;
-      if (kind === 1 ? (z > 0 && !full(below)) || (z < nz - 1 && filled[above]) : z === nz - 1 || !full(above) || z === 0 || filled[below] || ramp[below]) continue;
+      if (cand[c] !== kind || !sits(c)) continue;
+      const x = c % nx, y = ((c - x) / nx) % ny;
       const [lx, ly] = lean.get(c)!;
-      let dir = -1, most = 0.25; // a real slant: a flat top that ends halfway up a cell leans to no side
+      // A real slant: a flat top that ends halfway up a cell leans to no side. A gentle one on top is left to the small slopes, underneath there is only this part.
+      let dir = -1, most = kind === 1 ? STEEP : 0.25;
       for (const k of ORDER) {
         const hx = x - DIRS[k][0], hy = y - DIRS[k][1], ox = x + DIRS[k][0], oy = y + DIRS[k][1];
         if (hx < 0 || hy < 0 || hx >= nx || hy >= ny || !full(c - STEP[k]) || used[c - STEP[k]]) continue;
@@ -479,8 +492,23 @@ function findSlopes(filled: Mask, frac: Float32Array, d: Dims, stats: (i: number
       // Two sloped cells cannot share one full cell. The better fit wins, then the one that faces along x.
       // Opposite ones that fit equally well both lose, so that a mirrored model stays mirrored.
       const h = c - STEP[dir], fit = Math.abs(frac[c] - 0.58), old = picks.get(h);
+      if (!wants.has(h)) wants.set(h, []);
+      wants.get(h)!.push({ cell: c, dir });
+      asked.add(c);
       if (!old || fit < old.fit || (fit === old.fit && dir % 2 < old.dir % 2)) picks.set(h, { cell: c, dir, fit });
       else if (fit === old.fit && dir % 2 === old.dir % 2) old.cell = -1;
+    }
+    // A full cell with exactly two sloped neighbors, around a corner from each other, is the corner of a roof: one corner part
+    // takes those three cells and the one diagonally across, when that one is neither full nor needed elsewhere.
+    for (const [h, list] of wants) {
+      if (list.length !== 2 || (list[0].dir + list[1].dir) % 2 === 0) continue;
+      const [p, q] = (list[0].dir + 1) % 4 === list[1].dir ? list : [list[1], list[0]], across = h + STEP[p.dir] + STEP[q.dir];
+      if (full(across) || ramp[across] || used[across] || asked.has(across) || (cand[across] && cand[across] !== kind) || frac[across] < CORNER_FILL || !sits(across)) continue;
+      picks.delete(h);
+      ramp[p.cell] = (kind === 1 ? 1 : 5) + p.dir;
+      ramp[q.cell] = (kind === 1 ? 1 : 5) + q.dir;
+      ramp[across] = (kind === 1 ? 13 : 17) + p.dir;
+      used[h] = 1;
     }
     for (const [h, { cell, dir }] of picks) if (cell >= 0) { ramp[cell] = (kind === 1 ? 1 : 5) + dir; used[h] = 1; }
     for (let c = z * area; c < (z + 1) * area; c++) if (cand[c] === kind) cand[c] = 0; // the rest stay full or empty
@@ -491,6 +519,51 @@ function findSlopes(filled: Mask, frac: Float32Array, d: Dims, stats: (i: number
   return ramp;
 }
 
+
+/**
+ * How much fuller the high half of a cell is than its low half tells how steep the surface is there. A slant of a third of a brick
+ * per stud gives 0.17: plates in steps. A small slope fits 0.27, a slope of 45 degrees 0.5. So from CHEESE_LEAN a top gets a
+ * small slope instead of plates, and from STEEP a cell gets a slope of 45 degrees.
+ */
+const CHEESE_LEAN = 0.2, STEEP = 0.3;
+
+/**
+ * Tops in thirds of a brick. Where a column of cells ends between two cell borders, its top becomes plates
+ * instead of a whole brick: two plates in the top cell when the mesh fills about two thirds of it, and one
+ * plate in the cell above when the mesh reaches about a third into that. Where such a top leans to one side
+ * it becomes a small slope instead. Only on a whole cell with a stud, and only where nothing is above.
+ * Returns the plates per cell (0, 1 or 2), adds the small slopes to ramp as 9 + direction, and marks new cells as filled.
+ */
+function findTops(filled: Mask, frac: Float32Array, d: Dims, ramp: Uint8Array, stats: (i: number, out: Float32Array) => void): Uint8Array {
+  const [nx, ny, nz] = d, area = nx * ny, plates = new Uint8Array(filled.length), st = new Float32Array(6), STEP = [1, nx, -1, -nx];
+  // The full cell of a slope part stays whole.
+  const shared = new Uint8Array(filled.length);
+  ramp.forEach((code, i) => { if (code && code <= 8) shared[i - STEP[(code - 1) % 4]] = 1; });
+  const was = filled.slice();
+  const whole = (i: number) => was[i] === 1 && !ramp[i] && frac[i] >= 0.9; // it will carry a stud
+  for (let c = 0; c < was.length; c++) {
+    const z = Math.floor(c / area), up = c + area;
+    if (!was[c] || ramp[c] || (z + 1 < nz && was[up])) continue; // not the top of a column
+    const above = z + 1 < nz ? frac[up] : 0;
+    let cell: number, n: 1 | 2;
+    if (above >= 1 / 6) {
+      if (above >= 0.5 || !whole(c) || (z + 2 < nz && was[up + area])) continue;
+      cell = up; n = 1;
+    } else {
+      if (frac[c] + above >= 5 / 6 || frac[c] < 0.5 || z === 0 || !whole(c - area) || shared[c]) continue;
+      cell = c; n = 2;
+    }
+    stats(cell, st);
+    // Under a top the material lies at the bottom of the cell. A wall that passes through fills the lower and the upper half alike.
+    if (n === 1 ? st[0] < 1 / 3 || st[1] > st[0] / 3 : st[0] < 0.9 || st[1] > 2 / 3) continue;
+    const lx = st[2] - st[3], ly = st[4] - st[5];
+    if (Math.max(Math.abs(lx), Math.abs(ly)) >= CHEESE_LEAN && (n === 1 || frac[cell] < 0.7))
+      ramp[cell] = 9 + (Math.abs(lx) >= Math.abs(ly) ? (lx > 0 ? 0 : 2) : ly > 0 ? 1 : 3);
+    else plates[cell] = n;
+    filled[cell] = 1;
+  }
+  return plates;
+}
 
 /** size is the longest side of the model, in studs (1 stud = 8 mm), on any axis. */
 export function voxelize(mesh: Mesh, size: number, palette: Palette, { up = "auto", yaw = 0, symmetry = true, slopes = true }: VoxelOptions = {}): VoxelModel {
@@ -587,17 +660,19 @@ export function voxelize(mesh: Mesh, size: number, palette: Palette, { up = "aut
     warnings.push(`Removed ${lost} tiny loose ${lost === 1 ? "fragment" : "fragments"} (${cells} ${cells === 1 ? "cell" : "cells"} in total).`);
   }
 
-  let ramp: Uint8Array | undefined, soft: Mask | undefined;
+  let ramp: Uint8Array | undefined, soft: Mask | undefined, plates: Uint8Array | undefined;
   if (slopes) {
     const mine = new Float32Array(6), other = new Float32Array(6), flip = axis === 0 ? [0, 1, 3, 2, 4, 5] : [0, 1, 2, 3, 5, 4];
-    ramp = findSlopes(filled, frac, dims, (i, out) => {
+    const stats = (i: number, out: Float32Array) => {
       const [x, y, z] = coords(dims, i);
       halves(solid, fine, SUB, x, y, z, alike?.[i] ? mine : out);
       if (!alike?.[i]) return;
       const [tx, ty] = coords(dims, twin(i));
       halves(solid, fine, SUB, tx, ty, z, other);
       for (let q = 0; q < 6; q++) out[q] = (mine[q] + other[flip[q]]) / 2;
-    });
+    };
+    ramp = findSlopes(filled, frac, dims, stats);
+    plates = findTops(filled, frac, dims, ramp, stats);
     const cover = (i: number) => { const [x, y, z] = coords(dims, i); return covered(solid, fine, SUB, x, y, z); };
     soft = Uint8Array.from(filled, (v, i) => +(v === 1 && !ramp![i] && (alike?.[i] ? (cover(i) + cover(twin(i))) / 2 : cover(i)) < ROUND_COVER));
   }
@@ -619,12 +694,20 @@ export function voxelize(mesh: Mesh, size: number, palette: Palette, { up = "aut
   const cropped = crop(filled);
   const mirror = axis === undefined ? undefined : { axis, sum: dims[axis] - 1 - 2 * min[axis], match };
   ramp &&= crop(ramp);
-  const color = colorCells(cropped, box, samples, min, palette, mirror, ramp);
+  plates &&= crop(plates);
+  // Plates and small slopes are lower than a cell, so they hide their neighbors no better than a sloped cell does.
+  const color = colorCells(cropped, box, samples, min, palette, mirror, ramp && plates ? ramp.map((code, i) => code || plates![i]) : ramp);
   despeckle(color, box);
   // A slope part has one color, that of its sloped face: the full cell behind it shows much less.
   ramp?.forEach((code, i) => {
-    if (code) color[i - DIRS[(code - 1) % 4][0] - DIRS[(code - 1) % 4][1] * box[0]] = color[i];
+    if (code && code <= 8) color[i - DIRS[(code - 1) % 4][0] - DIRS[(code - 1) % 4][1] * box[0]] = color[i];
+  });
+  // A corner slope takes the color of its diagonal cell, which is the same seen in a mirror.
+  ramp?.forEach((code, i) => {
+    if (code < 13) return;
+    const a = DIRS[(code - 13) % 4], b = DIRS[(code - 12) % 4], one = a[0] + a[1] * box[0], other = b[0] + b[1] * box[0];
+    color[i - one] = color[i - other] = color[i - one - other] = color[i];
   });
   const T: Matrix = [[1, 0, 0, -min[0]], [0, 1, 0, -min[1]], [0, 0, 1, -min[2]], [0, 0, 0, 1]];
-  return { dims: box, filled: cropped, color, meshToGrid: multiply(T, M), warnings, ramp, soft: soft && crop(soft), mirror };
+  return { dims: box, filled: cropped, color, meshToGrid: multiply(T, M), warnings, ramp, plates, soft: soft && crop(soft), mirror };
 }

@@ -58,7 +58,7 @@ export function ResultPanel({ id, result, options, busy, error, highlight, set, 
               <select value={options.up} onChange={(e) => set({ up: e.target.value as Options["up"] })}>{UPS.map(([v, t]) => <option key={v} value={v}>{t}</option>)}</select>
             </label>
             <Switch label="Mirror the two halves" hint="When the shape is nearly the same left and right" checked={options.symmetry} onChange={(symmetry) => set({ symmetry })} />
-            <Switch label="Slopes and round bricks" hint="Smoother, with more kinds of parts" checked={options.slopes} onChange={(slopes) => set({ slopes })} />
+            <Switch label="Slopes, plates and round parts" hint="Smoother, with more kinds of parts" checked={options.slopes} onChange={(slopes) => set({ slopes })} />
             <button className="btn large" onClick={rebuild}>Rebuild</button>
             <small>Keeps the same 3D shape, so it costs nothing.</small>
           </fieldset>

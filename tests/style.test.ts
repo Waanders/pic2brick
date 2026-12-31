@@ -20,6 +20,15 @@ const ell = () => mesh([new BoxGeometry(16, 4, 4.8).translate(8, 2, 2.4), RED], 
 const pole = (g: BufferGeometry, dx = 0, dy = 0) => mesh([new BoxGeometry(8, 8, 2.4).translate(0, 0, 1.2), RED], [g.translate(dx, dy, 4.2), BLUE]);
 const round = (r: number) => new CylinderGeometry(r, r, 3.6, 64).rotateX(Math.PI / 2);
 
+/** A box that ends some thirds of a brick above two whole layers. */
+const slab = (thirds: number) => mesh([new BoxGeometry(8, 8, 2.4 + 0.4 * thirds).translate(0, 0, 1.2 + 0.2 * thirds), RED]);
+/** A base two bricks high under a roof that goes down toward +x, by `rise` bricks per stud. */
+function roof(rise: number): Mesh {
+  const g = new BoxGeometry(8, 8, 1), at = g.getAttribute("position");
+  for (let i = 0; i < at.count; i++) at.setZ(i, at.getZ(i) > 0 ? 2.4 + (4 - at.getX(i)) * rise * 1.2 : 0);
+  return mesh([g, RED]);
+}
+
 function run(m: Mesh, size: number, options: VoxelOptions = {}) {
   const vox = voxelize(m, size, PAL, options), res = bricksFromVoxels(vox, { size, ...options });
   checkAll(res, vox);
@@ -28,7 +37,10 @@ function run(m: Mesh, size: number, options: VoxelOptions = {}) {
 const DIRS = [[1, 0], [0, 1], [-1, 0], [0, -1]];
 /** The mirror image of a brick across the middle of the grid. */
 function flip(b: ResultBrick, shape: readonly number[], axis: "x" | "y"): ResultBrick {
-  const q = axis === "x" ? 0 : 1, turned = b.dir !== undefined && b.dir % 2 === q ? (b.dir + 2) % 4 : b.dir;
+  const q = axis === "x" ? 0 : 1, one = (dir: number) => (dir % 2 === q ? (dir + 2) % 4 : dir);
+  let turned = b.dir === undefined ? undefined : one(b.dir);
+  // A corner slope faces two neighboring directions and is named after the first. In a mirror the other one comes first.
+  if (b.kind === "corner" || b.kind === "corner_inverted") turned = one((b.dir! + 1) % 4);
   return axis === "x" ? { ...b, x: shape[0] - b.x - b.w, dir: turned } : { ...b, y: shape[1] - b.y - b.d, dir: turned };
 }
 /** The share of bricks whose mirror image is also a brick. With colors: of the same color too. */
@@ -37,10 +49,10 @@ function twins(res: Result, colors = false): number {
   const have = new Set(res.bricks.map(key));
   return res.bricks.filter((b) => have.has(key(flip(b, res.shape, res.stats.symmetry!.axis)))).length / res.bricks.length;
 }
-/** Does the sloped side of this slope point away from the middle of the model? */
+/** Does the sloped side of this slope point away from the middle of the model? For a corner slope: both of its sloped sides. */
 function outward(b: ResultBrick, shape: readonly number[]): boolean {
-  const [dx, dy] = DIRS[b.dir!];
-  return dx * (b.x + b.w / 2 - shape[0] / 2) + dy * (b.y + b.d / 2 - shape[1] / 2) > 0;
+  const dirs = b.kind === "corner" || b.kind === "corner_inverted" ? [b.dir!, (b.dir! + 1) % 4] : [b.dir!];
+  return dirs.every((dir) => DIRS[dir][0] * (b.x + b.w / 2 - shape[0] / 2) + DIRS[dir][1] * (b.y + b.d / 2 - shape[1] / 2) > 0);
 }
 const count = (res: Result, kind?: string) => res.bricks.filter((b) => b.kind === kind).length;
 
@@ -79,7 +91,8 @@ test("what exists on one side only stays on that side", () => {
 
 test("slanted sides get slopes that point outward, a block gets none", () => {
   const { res } = run(pyramid(), 20), slopes = res.bricks.filter((b) => b.kind === "slope");
-  expect(res.shape).toEqual([20, 20, 9]);
+  expect(res.shape).toEqual([20, 20, 10]); // nine layers and the tip, which is two small slopes back to back
+  expect(res.bricks.filter((b) => b.z === 9).map((b) => [b.part, b.x, b.y, b.dir])).toEqual([["85984", 9, 9, 2], ["85984", 10, 9, 0]]);
   expect(slopes.length).toBeGreaterThan(80);
   expect(slopes.filter((b) => !outward(b, res.shape))).toEqual([]);
   expect(count(res, "inverted")).toBe(0);
@@ -97,7 +110,7 @@ test("a ball: slopes on the upper half, upside-down slopes on the lower half", (
   expect(count(res, "inverted")).toBeGreaterThan(60);
   for (const b of res.bricks.filter((b) => b.dir !== undefined)) {
     expect(outward(b, res.shape), JSON.stringify(b)).toBe(true);
-    expect(b.z >= middle, JSON.stringify(b)).toBe(b.kind === "slope");
+    expect(b.z >= middle, JSON.stringify(b)).toBe(b.kind !== "inverted" && b.kind !== "corner_inverted"); // small slopes only lie on top
   }
 });
 
@@ -118,4 +131,82 @@ test("a round pole gets round bricks, a square one does not", () => {
   expect(top(pole(round(0.5), 2.5, 2.5))).toEqual(Array(3).fill("3062b at 6,6"));
   expect(top(pole(new BoxGeometry(1, 1, 3.6), 2.5, 2.5))).toEqual(Array(3).fill("3005 at 6,6"));
   expect(top(pole(round(1)), { slopes: false })).toEqual(Array(3).fill("3003 at 3,3"));
+});
+
+test("a top that ends a third or two thirds up a layer is made of plates", () => {
+  expect(run(slab(0), 8).res).toMatchObject({ shape: [8, 8, 2] });
+  for (const thirds of [1, 2]) {
+    const { res } = run(slab(thirds), 8), top = res.bricks.filter((b) => b.z === 2);
+    expect(res.shape).toEqual([8, 8, 3]);
+    expect(top.every((b) => b.kind === "plate")).toBe(true);
+    for (let lift = 0; lift < 3; lift++) expect(top.filter((b) => b.lift === lift).reduce((sum, b) => sum + b.w * b.d, 0)).toBe(lift < thirds ? 64 : 0);
+    expect(res.bricks.filter((b) => b.z < 2).some((b) => b.kind)).toBe(false);
+    expect(res.stats.cells).toBe(3 * 64);
+    expect(res.stats.pieces).toBe(res.bricks.length);
+    expect(res.stats.dimensions_cm).toEqual({ width: 6.4, depth: 6.4, height: Math.round((2 + thirds / 3) * 9.6) / 10 }); // the height counts the plates, not a whole layer
+    // The building file puts that many plates in every cell of the top layer, and none anywhere else.
+    const { plates } = cellsFromLdr(toLdr(res.bricks));
+    expect(plates.size).toBe(64);
+    expect([...plates].every(([k, n]) => k.endsWith(",2") && n === thirds)).toBe(true);
+  }
+  // Three thirds is a brick again. And with the switch off there are no plates.
+  expect(run(slab(3), 8).res.bricks.some((b) => b.kind)).toBe(false);
+  expect(run(slab(1), 8, { slopes: false }).res.bricks.some((b) => b.kind)).toBe(false);
+});
+
+test("a gentle slant gets plates in steps, a steeper one small slopes, and one of 45 degrees the large slopes", () => {
+  const special = (rise: number) => run(roof(rise), 8).res.bricks.filter((b) => b.kind);
+  const steps = special(1 / 3);
+  expect(steps.length).toBeGreaterThan(4);
+  expect(steps.every((b) => b.kind === "plate")).toBe(true);
+  expect(new Set(steps.map((b) => b.lift))).toEqual(new Set([0, 1]));
+  const small = special(0.54), cheese = small.filter((b) => b.kind === "cheese");
+  expect(cheese.length).toBeGreaterThan(5);
+  expect(cheese.length).toBeGreaterThan(small.filter((b) => b.kind === "slope").length);
+  expect(cheese.some((b) => b.part === "85984" && b.w === 1 && b.d === 2)).toBe(true); // two side by side share a 1 x 2 part
+  expect(small.filter((b) => b.dir !== undefined && b.dir !== 0)).toEqual([]); // all go down toward +x
+  const steep = special(1);
+  expect(steep.length).toBeGreaterThan(10);
+  expect(steep.every((b) => b.kind === "slope" && b.dir === 0)).toBe(true);
+});
+
+test("where two slopes meet around a corner, one corner part takes their place", () => {
+  const { res } = run(pyramid(), 20), corners = res.bricks.filter((b) => b.kind === "corner");
+  // Four on every layer under the tip and the layer below it, each on its own corner, sloped away from the middle on both sides.
+  for (let z = 0; z < 8; z++) expect(corners.filter((b) => b.z === z).map((b) => b.dir).sort(), `layer ${z}`).toEqual([0, 1, 2, 3]);
+  for (const b of corners) {
+    expect(outward(b, res.shape), JSON.stringify(b)).toBe(true);
+    expect([b.w, b.d, b.part]).toEqual([2, 2, "3045"]);
+  }
+  expect(count(res, "corner_inverted")).toBe(0);
+  // A ball has them above and upside down below.
+  const ball = run(SHAPES.sphere(), 33).res;
+  expect(count(ball, "corner") + count(ball, "corner_inverted")).toBeGreaterThan(3);
+});
+
+test("small slopes, corner slopes and plates sit and face the same way in the building file", () => {
+  const bricks: ResultBrick[] = [];
+  const add = (b: Pick<ResultBrick, "w" | "d" | "part" | "kind"> & Partial<ResultBrick>) =>
+    bricks.push({ x: 6 * bricks.length, y: 3, z: bricks.length % 3, color: 4, interior: false, support: false, ...b });
+  for (let dir = 0; dir < 4; dir++) {
+    add({ w: 1, d: 1, part: "54200", kind: "cheese", dir });
+    add({ w: dir % 2 ? 2 : 1, d: dir % 2 ? 1 : 2, part: "85984", kind: "cheese", dir });
+    add({ w: 2, d: 2, part: "3045", kind: "corner", dir });
+    add({ w: 2, d: 2, part: "3676", kind: "corner_inverted", dir });
+  }
+  add({ w: 4, d: 2, part: "3020", kind: "plate", lift: 0 });
+  add({ w: 2, d: 2, part: "4032a", kind: "round_plate", lift: 1 });
+  for (const lift of [0, 1]) add({ x: 300, z: 1, w: 1, d: 3, part: "3623", kind: "plate", lift }); // two on each other
+  const cells = cellsFromLdr(toLdr(bricks)), keys = (b: ResultBrick) => {
+    const out: string[] = [];
+    for (let x = b.x; x < b.x + b.w; x++) for (let y = b.y; y < b.y + b.d; y++) out.push(`${x},${y},${b.z}`);
+    return out;
+  };
+  expect([...cells.keys()].sort()).toEqual([...new Set(bricks.flatMap(keys))].sort());
+  expect([...cells.cheese].map(([k, dir]) => `${k} ${dir}`).sort()).toEqual(bricks.filter((b) => b.kind === "cheese").flatMap((b) => keys(b).map((k) => `${k} ${b.dir}`)).sort());
+  expect([...cells.sloped].map(([k, kind]) => `${k} ${kind}`).sort()).toEqual(bricks.flatMap((b) => slopedCells(b).map((k) => `${k} ${b.kind}`)).sort());
+  expect(cells.sloped.size).toBe(8 * 3);
+  expect([...cells.plates.values()].sort()).toEqual([...Array(8 + 4).fill(1), ...Array(3).fill(2)]);
+  // A plate that lies a third up has its top two thirds up: 16 of the 24 units of a layer.
+  expect(toLdr([{ ...bricks.at(-1)!, x: 0, y: 0, z: 2 }])).toContain(`1 4 10 ${-(2 * 24 + 16)} 30 `);
 });

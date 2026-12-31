@@ -117,7 +117,7 @@ export function tripoProvider(key: string, { model = MODEL, timeout = 900_000, p
     name: "tripo",
     demo: false,
     async imageToMesh(photo, progress) {
-      progress("Sending the photo to Tripo", 0);
+      progress("Sending the photo", 0);
       const form = new FormData();
       form.append("file", new Blob([photo.data], { type: photo.type }), photo.type === "image/png" ? "photo.png" : "photo.jpg");
       const { file_token } = await call("POST", "/files", form);
@@ -134,14 +134,14 @@ export function tripoProvider(key: string, { model = MODEL, timeout = 900_000, p
         if (t.status === "success") {
           const url = t.output?.model_url;
           if (typeof url !== "string" || !url.startsWith("https://")) throw new PipelineError("Tripo finished but returned no model file.");
-          progress("Downloading the 3D shape", 0.92);
+          progress("Downloading the 3D model", 0.92);
           return download(url);
         }
         if (["failed", "cancelled", "banned", "expired"].includes(t.status))
           throw new PipelineError(`Tripo could not make a model from this photo (${t.error_message || t.status}).`);
         if (Date.now() > end)
           throw new PipelineError(`Tripo did not finish within ${Math.round(timeout / 60_000)} minutes. Its task id is ${task_id}.`);
-        progress(t.status === "queued" ? "Waiting in Tripo's queue" : "Tripo is building the 3D shape",
+        progress(t.status === "queued" ? "Waiting in line" : "Generating the 3D model",
           0.05 + 0.85 * Math.min(Number(t.progress) || 0, 100) / 100);
         await sleep(poll);
       }

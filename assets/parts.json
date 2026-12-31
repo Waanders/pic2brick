@@ -43,11 +43,57 @@
         {"width": 2, "ldraw": "3660a", "bricklink": "3660", "name": "Slope 45 2 x 2 Inverted"}
       ]
     },
+    "corner": {
+      "about": "A 2 x 2 slope that goes down on two neighboring sides, as on the corner of a roof: one full cell with a stud, three sloped ones. In LDraw the full cell is at the origin and the low sides point to -Z and +X.",
+      "parts": [
+        {"width": 2, "ldraw": "3045", "name": "Slope 45 2 x 2 Corner"}
+      ]
+    },
+    "corner_inverted": {
+      "about": "The same upside down: studs on all four cells, and nothing to clip onto under the three sloped ones.",
+      "parts": [
+        {"width": 2, "ldraw": "3676", "name": "Slope 45 2 x 2 Corner Inverted"}
+      ]
+    },
     "round": {
       "about": "Round bricks with the footprint and studs of the square brick of the same size.",
       "parts": [
         {"width": 1, "ldraw": "3062b", "bricklink": "3062", "name": "Brick 1 x 1 Round"},
         {"width": 2, "ldraw": "3941", "name": "Brick 2 x 2 Round"}
+      ]
+    },
+    "plate": {
+      "about": "A third of a brick high (8 LDU), with studs. In LDraw the origin is on top, as for a brick.",
+      "height_ldu": 8,
+      "parts": [
+        {"size": [1, 1], "ldraw": "3024", "name": "Plate 1 x 1"},
+        {"size": [1, 2], "ldraw": "3023", "name": "Plate 1 x 2"},
+        {"size": [1, 3], "ldraw": "3623", "name": "Plate 1 x 3"},
+        {"size": [1, 4], "ldraw": "3710", "name": "Plate 1 x 4"},
+        {"size": [1, 6], "ldraw": "3666", "name": "Plate 1 x 6"},
+        {"size": [1, 8], "ldraw": "3460", "name": "Plate 1 x 8"},
+        {"size": [1, 10], "ldraw": "4477", "name": "Plate 1 x 10"},
+        {"size": [1, 12], "ldraw": "60479", "name": "Plate 1 x 12"},
+        {"size": [2, 2], "ldraw": "3022", "name": "Plate 2 x 2"},
+        {"size": [2, 3], "ldraw": "3021", "name": "Plate 2 x 3"},
+        {"size": [2, 4], "ldraw": "3020", "name": "Plate 2 x 4"},
+        {"size": [2, 6], "ldraw": "3795", "name": "Plate 2 x 6"},
+        {"size": [2, 8], "ldraw": "3034", "name": "Plate 2 x 8"},
+        {"size": [2, 10], "ldraw": "3832", "name": "Plate 2 x 10"}
+      ]
+    },
+    "cheese": {
+      "about": "Small slopes, two thirds of a brick high (16 LDU) and one stud deep, without a stud. width is in studs. In LDraw the low side points to -Z and the origin is at the bottom.",
+      "parts": [
+        {"width": 1, "ldraw": "54200", "name": "Slope 30 1 x 1 x 2/3"},
+        {"width": 2, "ldraw": "85984", "name": "Slope 30 1 x 2 x 2/3"}
+      ]
+    },
+    "round_plate": {
+      "about": "Round plates with the footprint and studs of the square plate of the same size.",
+      "parts": [
+        {"width": 1, "ldraw": "6141", "bricklink": "4073", "name": "Plate 1 x 1 Round"},
+        {"width": 2, "ldraw": "4032a", "bricklink": "4032", "name": "Plate 2 x 2 Round"}
       ]
     }
   }

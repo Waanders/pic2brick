@@ -12,10 +12,10 @@ const read = (name: string) => JSON.parse(readFileSync(new URL(`../assets/${name
 const COLORS = read("bricklink-colors.json").colors as Record<string, { id: number; name: string }>;
 
 test("every part has a BrickLink number and every color of the default palette a BrickLink color", () => {
-  expect(ALL_PARTS.length).toBe(28);
+  expect(ALL_PARTS.length).toBe(48);
   for (const p of ALL_PARTS) expect(p.bricklink, p.ldraw).toMatch(/^\d+$/);
-  // BrickLink leaves out the letter that LDraw adds for a variant of the same part.
-  expect(ALL_PARTS.filter((p) => p.bricklink !== p.ldraw).map((p) => `${p.ldraw} ${p.bricklink}`).sort()).toEqual(["3040b 3040", "3062b 3062", "3660a 3660", "3665a 3665"]);
+  // BrickLink leaves out the letter that LDraw adds for a variant of the same part, and kept the old number of the round 1 x 1 plate.
+  expect(ALL_PARTS.filter((p) => p.bricklink !== p.ldraw).map((p) => `${p.ldraw} ${p.bricklink}`).sort()).toEqual(["3040b 3040", "3062b 3062", "3660a 3660", "3665a 3665", "4032a 4032", "6141 4073"]);
   // Not looked up on BrickLink: the five wide bricks that only go where nobody sees them.
   expect(ALL_PARTS.filter((p) => !p.bricklinkChecked).map((p) => p.ldraw).sort()).toEqual(["2356", "4201", "4202", "4204", "6212"]);
   for (const c of loadPalette("common").colors) expect(COLORS[c.code], `LDraw color ${c.code}`).toBeDefined();

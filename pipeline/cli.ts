@@ -24,7 +24,7 @@ const HELP = `Turn a 3D mesh into a buildable brick model.
   --palette <name>     common or all (default: common)
   --seed <number>      try another layout
   --no-symmetry        do not make the two halves of a mirrored model equal
-  --no-slopes          plain bricks only, no slope parts or round bricks
+  --no-slopes          plain bricks only: no slopes, plates or round parts
 `;
 
 /** Exit code: 0 fine, 1 error, 2 the bricks do not form one connected piece. */

@@ -1,10 +1,10 @@
 /**
  * Check assets/parts.json against real LDraw part files: title, measured size, where the studs are,
- * which side of a slope is the low one, and that a round brick is round.
+ * which side of a slope is the low one, and that a round part is round.
  * npm run verify-parts [-- URL_OF_LDRAW_FOLDER]. The default is a GitHub mirror of the official library.
  * BrickLink numbers are not checked here: BrickLink has no public catalog download.
  */
-import { ALL_PARTS, INVERTED, type Part, PLAIN, ROUND, SLOPE } from "../pipeline/parts.ts";
+import { ALL_PARTS, CHEESE, CORNER, CORNER_INVERTED, INVERTED, type Part, PLAIN, PLATE, ROUND, ROUND_PLATE, SLOPE } from "../pipeline/parts.ts";
 
 const base = process.argv[2] ?? "https://raw.githubusercontent.com/gkjohnson/ldraw-parts-library/master/complete/ldraw";
 const files = new Map<string, Promise<string>>();
@@ -50,6 +50,13 @@ const range = (n: number) => Array.from({ length: n }, (_, i) => 20 * i - 10 * (
 function expected(p: Part): { title: RegExp; lo: Point; hi: Point; studs: string[] } {
   const { short: s, long: l } = p;
   if (p.kind === PLAIN) return { title: new RegExp(`^Brick ${s} x ${l}$`), lo: [-10 * l, -4, -10 * s], hi: [10 * l, 24, 10 * s], studs: range(l).flatMap((x) => range(s).map((z) => `${x},${z}`)) };
+  // A plate is 8 high instead of 24. A small slope is 1 deep and has its origin underneath: its top is rounded off, a little under 16.
+  if (p.kind === PLATE) return { title: new RegExp(`^Plate ${s} x ${l}$`), lo: [-10 * l, -4, -10 * s], hi: [10 * l, 8, 10 * s], studs: range(l).flatMap((x) => range(s).map((z) => `${x},${z}`)) };
+  if (p.kind === ROUND_PLATE) return { title: new RegExp(`^Plate ${s} x ${s} Round\\b`), lo: [-10 * s, -4, -10 * s], hi: [10 * s, 8, 10 * s], studs: range(s).flatMap((x) => range(s).map((z) => `${x},${z}`)) };
+  if (p.kind === CHEESE) return { title: new RegExp(`^Slope Brick 31 1 x ${l} x 0\\.667$`), lo: [-10 * l, -15.6, -10], hi: [10 * l, 0, 10], studs: [] };
+  // A corner slope: the full cell is at the origin, the part reaches one stud toward +X and one toward -Z. Upside down it has studs on all four cells.
+  if (p.kind === CORNER) return { title: /^Slope Brick 45 2 x 2 Double Convex$/, lo: [-10, -4, -30], hi: [30, 24, 10], studs: ["0,0"] };
+  if (p.kind === CORNER_INVERTED) return { title: /^Slope Brick 45 2 x 2 Inverted Double Convex$/, lo: [-10, -4, -30], hi: [30, 24, 10], studs: ["0,0", "20,0", "0,-20", "20,-20"] };
   if (p.kind === ROUND) return { title: new RegExp(`^Brick ${s} x ${s} Round\\b`), lo: [-10 * s, -4, -10 * s], hi: [10 * s, 24, 10 * s], studs: range(s).flatMap((x) => range(s).map((z) => `${x},${z}`)) };
   // A slope is 2 deep. Its origin is on top of the full row, the sloped row is the one at -Z. An upside-down slope has studs on both rows.
   const n = s === 2 ? l : s, rows = p.kind === INVERTED ? [0, -20] : [0];
@@ -67,7 +74,13 @@ const results = await Promise.all(ALL_PARTS.map(async (p) => {
   const edge = points.filter((q) => q[2] < -29.99).map((q) => q[1]);
   if (p.kind === SLOPE && Math.min(...edge) < 19.99) bad.push("the low side is not at -Z");
   if (p.kind === INVERTED && Math.max(...edge) > 4.01) bad.push("the cut-away side is not at -Z");
-  if (p.kind === ROUND && points.some((q) => Math.hypot(q[0], q[2]) > 10 * p.short + 0.01)) bad.push("not round");
+  if ((p.kind === ROUND || p.kind === ROUND_PLATE) && points.some((q) => Math.hypot(q[0], q[2]) > 10 * p.short + 0.01)) bad.push("not round");
+  // A small slope ends in a lip at z = -10 that is at most 4 high (its underside is at 0).
+  if (p.kind === CHEESE && Math.min(...points.filter((q) => q[2] < -9.99).map((q) => q[1])) < -4.01) bad.push("the low side is not at -Z");
+  // A corner slope has that low lip, or upside down that thin top, on its -Z side and on its +X side.
+  const side = points.filter((q) => q[0] > 29.99).map((q) => q[1]);
+  if (p.kind === CORNER && Math.min(...edge, ...side) < 19.99) bad.push("the low sides are not at -Z and +X");
+  if (p.kind === CORNER_INVERTED && Math.max(...edge, ...side) > 4.01) bad.push("the cut-away sides are not at -Z and +X");
   console.log(bad.length ? `BAD (${bad.join(", ")})` : "ok ", p.ldraw, `"${title}"`, lo, hi, `${studs.size} studs`);
   return !bad.length;
 }));

@@ -8,7 +8,7 @@ import { build } from "./layout.ts";
 import type { Matrix, Mesh } from "./mesh.ts";
 import { DEFAULTS, type Options } from "./options.ts";
 import { INTERIOR_CODE, loadPalette, SOLID } from "./palette.ts";
-import { KIND_NAMES, partFor, ROUND, ROUND_SIZES } from "./parts.ts";
+import { KIND_NAMES, partFor, PLATE, ROUND, ROUND_PLATE, ROUND_PLATE_SIZES, ROUND_SIZES } from "./parts.ts";
 import { plural, Repairer, type RepairReport } from "./repair.ts";
 import { BRICK_MM, STUD_MM } from "./units.ts";
 import { FREE, voxelize, type VoxelModel } from "./voxelize.ts";
@@ -18,8 +18,10 @@ export interface ResultBrick {
   part: string; color: number; // LDraw part number and color code
   interior: boolean;           // nobody can see it, any color works
   support: boolean;            // covers cells that are not in the original shape
-  kind?: "slope" | "inverted" | "round"; // left out for a plain brick
-  dir?: number;                // slopes: index into DIRS (+x, +y, -x, -y) of the sloped side
+  kind?: "slope" | "inverted" | "round" | "plate" | "cheese" | "round_plate" | "corner" | "corner_inverted"; // left out for a plain brick
+  /** Slopes, also the small ones ("cheese"): index into DIRS (+x, +y, -x, -y) of the sloped side. A corner slope is also sloped toward the next direction in that list. */
+  dir?: number;
+  lift?: number;               // plates: how many thirds of a brick it lies above the floor of layer z (0 or 1)
 }
 export interface PartRow {
   part: string; name: string; color_code: number; color: string; hex: string; quantity: number; any_color: number;
@@ -83,12 +85,13 @@ export function bricksFromVoxels(input: VoxelModel, options: Partial<Options> = 
     if (count(vox.filled) === count(input.filled))
       warnings.push("The model is too thin to hollow at this wall thickness, so it stayed solid.");
   }
-  const lay = build(vox.color.slice(), dims, { seed: opt.seed, ramp: vox.ramp, mirror: vox.mirror, progress: (f) => progress?.(3, 0.9 * f) });
+  const lay = build(vox.color.slice(), dims, { seed: opt.seed, ramp: vox.ramp, plates: vox.plates, mirror: vox.mirror, progress: (f) => progress?.(3, 0.9 * f) });
   const fix = new Repairer(lay).run((f) => progress?.(3, 0.9 + 0.1 * f)), { report } = fix;
-  // A brick that stands free on all four sides, in cells the mesh does not fill to the corners, becomes a round one.
+  // A brick or plate that stands free on all four sides, in cells the mesh does not fill to the corners, becomes a round one.
   if (vox.soft)
     for (const b of lay.bricks.values()) {
-      if (b.kind || b.w !== b.d || !ROUND_SIZES.includes(b.w)) continue;
+      const flat = b.kind === PLATE;
+      if ((b.kind && !flat) || b.w !== b.d || !(flat ? ROUND_PLATE_SIZES : ROUND_SIZES).includes(b.w)) continue;
       let round = true;
       for (let y = b.y - 1; y <= b.y + b.d && round; y++)
         for (let x = b.x - 1; x <= b.x + b.w && round; x++) {
@@ -96,24 +99,26 @@ export function bricksFromVoxels(input: VoxelModel, options: Partial<Options> = 
           if (own) round = vox.soft[at(dims, x, y, b.z)] === 1;
           else if (!corner && x >= 0 && y >= 0 && x < dims[0] && y < dims[1]) round = lay.ids[at(dims, x, y, b.z)] < 0;
         }
-      if (round) b.kind = ROUND;
+      if (round) b.kind = flat ? ROUND_PLATE : ROUND;
     }
 
   const palette = loadPalette(opt.palette);
   let hanging = 0;
-  const bricks = [...lay.bricks.values()].sort((a, b) => a.z - b.z || a.y - b.y || a.x - b.x).map((b): ResultBrick => {
+  const bricks = [...lay.bricks.values()].sort((a, b) => a.z - b.z || a.y - b.y || a.x - b.x).flatMap((b): ResultBrick[] => {
     let below = b.z === 0;
     for (let x = b.x; x < b.x + b.w && !below; x++) for (let y = b.y; y < b.y + b.d; y++) below ||= lay.holds(at(dims, x, y, b.z - 1));
     if (!below) hanging++;
     const support = fix.isSupport(b);
-    return {
+    const one: ResultBrick = {
       x: b.x, y: b.y, z: b.z, w: b.w, d: b.d, part: partFor(b).ldraw,
       color: b.color === FREE ? INTERIOR_CODE : palette.colors[b.color].code, interior: b.color === FREE && !support, support,
       ...(b.kind ? { kind: KIND_NAMES[b.kind] as ResultBrick["kind"] } : {}), ...(b.dir === undefined ? {} : { dir: b.dir }),
     };
+    // A stack of plates is one entry in the layout and one part per plate in the result.
+    return b.n ? Array.from({ length: b.n }, (_, lift) => ({ ...one, lift })) : [one];
   });
   let twins = 0;
-  if (lay.mirror) for (const id of lay.bricks.keys()) twins += +(lay.twin(id) >= 0);
+  if (lay.mirror) for (const [id, b] of lay.bricks) if (lay.twin(id) >= 0) twins += b.n ?? 1; // a stack of plates counts per plate
   const filled = (i: number) => lay.ids[i] >= 0, stable = standsUp(filled, dims), { n } = components(lay);
   if (hanging) warnings.push(`${plural(hanging, "brick")} with nothing underneath. Clip these to the layer above before placing that layer.`);
   if (!stable) warnings.push("The model may tip over: its center of mass is not above its base. Consider a baseplate or stand.");
@@ -122,6 +127,8 @@ export function bricksFromVoxels(input: VoxelModel, options: Partial<Options> = 
   warnings.push(...fix.unresolved);
 
   const cm = (cells: number, mm: number) => Math.round(cells * mm) / 10;
+  // The top layer may hold only plates or small slopes, which end below the top of their cell. In thirds of a brick, without the studs.
+  const top = bricks.reduce((m, b) => Math.max(m, 3 * b.z + (b.kind === "plate" || b.kind === "round_plate" ? (b.lift ?? 0) + 1 : b.kind === "cheese" ? 2 : 3)), 0);
   return {
     options: opt, shape: dims, mesh_to_grid: vox.meshToGrid,
     colors: [...new Set(bricks.map((b) => b.color))].sort((a, b) => a - b).map((c) => ({ code: c, name: SOLID.get(c)!.name, hex: SOLID.get(c)!.hex })),
@@ -129,8 +136,8 @@ export function bricksFromVoxels(input: VoxelModel, options: Partial<Options> = 
     support_cells: [...fix.support.keys()].filter((i) => fix.support[i]).map((i) => coords(dims, i)),
     warnings,
     stats: {
-      pieces: bricks.length, layers: dims[2], cells: bricks.reduce((s, b) => s + b.w * b.d, 0),
-      dimensions_cm: { width: cm(dims[0], STUD_MM), depth: cm(dims[1], STUD_MM), height: cm(dims[2], BRICK_MM) },
+      pieces: bricks.length, layers: dims[2], cells: bricks.reduce((s, b) => s + (b.lift ? 0 : b.w * b.d), 0),
+      dimensions_cm: { width: cm(dims[0], STUD_MM), depth: cm(dims[1], STUD_MM), height: cm(top / 3, BRICK_MM) },
       parts: partsList(bricks),
       single_connected: n === 1, components: n, stable, pillars, hanging_bricks: hanging, repair: report,
       symmetry: vox.mirror ? { axis: vox.mirror.axis === 0 ? "x" : "y", match: Math.round(vox.mirror.match * 1000) / 1000, twins: Math.round((twins / Math.max(bricks.length, 1)) * 1000) / 1000 } : null,

@@ -4,13 +4,14 @@
  * For a loose or weakly held group, in this order:
  *   1. re-tile next to it so one brick bridges the gap, or shuffle the bricks around the gap,
  *   2. the same, but recolor a few visible cells so the brick may cross a color border,
- *   3. add support bricks through empty space, from below or above if possible.
+ *   3. add support bricks through empty space, from below or above if possible. Where one has to
+ *      stand on plates or on a small slope, those become plain bricks, which do have studs.
  * Everything that changed the look, and everything that failed, is reported.
  */
 import { components, largerThan, type WeakJoint, weakJoints } from "./connectivity.ts";
 import { coords, inside, type Mask, MinHeap, SIDES } from "./grid.ts";
 import { type Brick, type Layout, NO_SOCKET, NO_STUD, random, type Swap } from "./layout.ts";
-import { BEAM_LENGTHS, FOOTPRINTS } from "./parts.ts";
+import { BEAM_LENGTHS, FOOTPRINTS, isLow } from "./parts.ts";
 import { EMPTY, FREE } from "./voxelize.ts";
 
 export interface RepairReport {
@@ -174,8 +175,8 @@ export class Repairer {
       return dirs.some(([a, b, c]) => {
         if (!inside(dims, x + a, y + b, z + c)) return false;
         const j = this.lay.at(x + a, y + b, z + c), id = ids[j];
-        // A brick here would not clip onto the sloped side of a slope.
-        if ((c === 1 && this.lay.caps[j] & NO_SOCKET) || (c === -1 && this.lay.caps[j] & NO_STUD)) return false;
+        // A brick here would not clip onto the sloped side of a slope. It can stand where plates or a small slope are: trySupport makes a brick of those.
+        if ((c === 1 && this.lay.caps[j] & NO_SOCKET) || (c === -1 && this.lay.caps[j] & NO_STUD && !isLow(this.lay.bricks.get(id)?.kind))) return false;
         return id >= 0 && group.has(id) === mine;
       });
     };
@@ -273,8 +274,13 @@ export class Repairer {
         .map((k) => lay.bricks.get(lay.ids[lay.at(x, y, k)])?.color ?? FREE).find((c) => c >= 0) ?? FREE;
       const bricks = this.pathBricks(path, color);
       if (!bricks) return false;
+      // Plates and small slopes right under the route have no stud at the height of a brick: plain bricks take their place.
+      const low = new Map<number, Brick>();
+      for (const b of bricks)
+        if (b.z > 0) this.eachCell({ ...b, z: b.z - 1 }, (i) => { const under = lay.bricks.get(lay.ids[i]); if (under && isLow(under.kind)) low.set(lay.ids[i], under); });
+      const raised = lay.swap(low.keys(), [...low.values()].flatMap((b) => lay.cover([b], b.z)));
       const token = lay.swap([], bricks);
-      if (!accept()) { lay.undo(token); return false; }
+      if (!accept()) { lay.undo(token); lay.undo(raised); return false; }
       for (const b of bricks) this.eachCell(b, (i) => { lay.req[i] = color; this.support[i] = 1; });
       return true;
     });

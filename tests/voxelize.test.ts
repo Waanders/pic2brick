@@ -17,6 +17,8 @@ const PAL = loadPalette(), GRAY: Triple = [100, 100, 100];
 const RED = PAL.nearest(...srgbToLab([255, 0, 0])), BLUE = PAL.nearest(...srgbToLab([0, 0, 255]));
 const solid = (...g: BufferGeometry[]): Mesh => ({ yUp: false, parts: g.map((x) => part(x, GRAY)) });
 const cells = (v: VoxelModel) => v.filled.reduce((s, f) => s + f, 0);
+/** The volume in cells: a plate counts for a third, a small slope for its own volume (0.4), a sloped cell for a whole one as before. */
+const volumeOf = (v: VoxelModel) => v.filled.reduce((s, f, i) => s + (v.plates?.[i] ? v.plates[i] / 3 : v.ramp && v.ramp[i] > 8 ? 0.4 : f), 0);
 const layer = (v: VoxelModel, z: number) => { const s = v.dims[0] * v.dims[1]; return v.color.slice(z * s, (z + 1) * s); };
 const colors = (c: ArrayLike<number>) => [...new Set(Array.from(c).filter((i) => i >= 0))];
 
@@ -35,7 +37,7 @@ test("CIELAB conversion matches known values", () => {
 
 test("a sphere is solid, with the right volume, proportions and colors", () => {
   const v = voxelize(SHAPES.sphere(), 32, PAL), volume = (4 / 3) * Math.PI * 128 ** 3;
-  expect(Math.abs((cells(v) * 8 * 8 * 9.6) / volume - 1)).toBeLessThan(0.02);
+  expect(Math.abs((volumeOf(v) * 8 * 8 * 9.6) / volume - 1)).toBeLessThan(0.02);
   expect(v.dims.slice(0, 2)).toEqual([32, 32]);
   expect([26, 27]).toContain(v.dims[2]);
   const names = (c: ArrayLike<number>) => colors(c).map((i) => PAL.colors[i].name).sort();
@@ -125,7 +127,8 @@ test("the transform maps the mesh onto the grid", () => {
     const mesh = SHAPES.tee(), v = voxelize(mesh, 32, PAL, { yaw }), { lo, hi } = bounds(transform(mesh, v.meshToGrid));
     for (let i = 0; i < 3; i++) {
       expect(Math.abs(lo[i])).toBeLessThanOrEqual(0.75);
-      expect(Math.abs(hi[i] - v.dims[i])).toBeLessThanOrEqual(0.75);
+      // On top a cell is used from a sixth full, for a plate.
+      expect(Math.abs(hi[i] - v.dims[i])).toBeLessThanOrEqual(i === 2 ? 5 / 6 : 0.75);
     }
     expect(v.dims[0] > v.dims[1]).toBe(yaw === 0);
   }
@@ -135,10 +138,12 @@ test("only visible cells carry a color", () => {
   const plain = voxelize(SHAPES.sphere(), 24, PAL, { slopes: false }), sloped = voxelize(SHAPES.sphere(), 24, PAL);
   expect(sloped.ramp!.some((code) => code > 0)).toBe(true);
   for (const v of [plain, sloped]) {
-    // You can look past the sloped half of a slope part, so that cell counts as open for its neighbors, and is visible itself.
-    const full = v.filled.map((f, i) => +(f && !v.ramp?.[i])), seen = exposed(full, v.dims);
+    // You can look past the sloped half of a slope part, and over a plate, so such a cell counts as open for its neighbors, and is visible itself.
+    const open = (i: number) => !!v.ramp?.[i] || !!v.plates?.[i];
+    const full = v.filled.map((f, i) => +(f && !open(i))), seen = exposed(full, v.dims);
+    expect(v.plates?.some((n) => n > 0) ?? false).toBe(v === sloped);
     v.color.forEach((c, i) => {
-      const visible = !!seen[i] || !!v.ramp?.[i];
+      const visible = !!seen[i] || open(i);
       if (c >= 0 !== visible || (c === EMPTY) !== !v.filled[i]) throw new Error(`cell ${i}: color ${c}, visible ${visible}`);
     });
   }

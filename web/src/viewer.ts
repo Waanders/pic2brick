@@ -3,7 +3,7 @@ import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { RoundedBoxGeometry } from "three/examples/jsm/geometries/RoundedBoxGeometry.js";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
-import { layOut, type Batch, type BrickLayout } from "./brickLayout";
+import { heightOf, layOut, middleOf, type Batch, type BrickLayout } from "./brickLayout";
 import type { Brick, Result } from "./types";
 
 const H = 9.6 / 8;           // brick height in studs
@@ -21,23 +21,62 @@ function studGeometry(count: number): THREE.BufferGeometry {
   return mergeGeometries([wall, cap]).translate(0, STUD_H / 2 - GAP / 2, 0);
 }
 
-/** The side that a slope shows: down to a 4 LDU lip, or the same upside down. x: along the slope, y: up. Both -1..1 and 0..1. */
+/**
+ * The side that a slope shows: down to a 4 LDU lip, or the same upside down. x: along the slope, in studs from the middle.
+ * y: up, 0 to 1 of the part's height. The small slope is 1 stud deep and ends in a narrow flat top.
+ */
 const PROFILE = {
   slope: [[-1, 0], [1, 0], [1, 4 / 24], [0, 1], [-1, 1]],
   inverted: [[-1, 0], [0, 0], [1, 20 / 24], [1, 1], [-1, 1]],
+  cheese: [[-0.5, 0], [0.5, 0], [0.5, 4 / 16], [-0.3, 1], [-0.5, 1]],
 } as const;
+
+/**
+ * A corner slope: a 2 x 2 part with one full cell, that goes down to a lip toward DIRS[dir] and toward the next direction.
+ * Upside down it is the same shape turned over. Every face is flat and the shape has no dents, so each face is a fan of triangles.
+ */
+function cornerGeometry(dir: number, upside: boolean): THREE.BufferGeometry {
+  const lip = 4 / 24, DIRS = [[1, 0], [0, 1], [-1, 0], [0, -1]], [ax, ay] = DIRS[dir], [bx, by] = DIRS[(dir + 1) % 4];
+  // u runs toward the first sloped side, v toward the second, both -1 to 1. h is the height, 0 to 1.
+  const faces = [
+    [[-1, -1, 1], [0, -1, 1], [0, 0, 1], [-1, 0, 1]],                    // the top of the full cell
+    [[0, -1, 1], [1, -1, lip], [1, 1, lip], [0, 0, 1]],                  // the slope toward u
+    [[0, 0, 1], [1, 1, lip], [-1, 1, lip], [-1, 0, 1]],                  // the slope toward v
+    [[-1, -1, 0], [1, -1, 0], [1, -1, lip], [0, -1, 1], [-1, -1, 1]],    // the two upright sides
+    [[-1, 1, 0], [-1, -1, 0], [-1, -1, 1], [-1, 0, 1], [-1, 1, lip]],
+    [[1, -1, 0], [1, 1, 0], [1, 1, lip], [1, -1, lip]],                  // the two lips
+    [[1, 1, 0], [-1, 1, 0], [-1, 1, lip], [1, 1, lip]],
+    [[-1, -1, 0], [-1, 1, 0], [1, 1, 0], [1, -1, 0]],                    // the underside
+  ];
+  const wide = 1 - GAP / 2, high = H - GAP, out: number[] = [];
+  // Grid x is world x, up is world y, grid y is world -z.
+  const place = ([u, v, h]: number[]) => new THREE.Vector3((u * ax + v * bx) * wide, ((upside ? 1 - h : h) - 0.5) * high, -(u * ay + v * by) * wide);
+  for (const face of faces) {
+    const p = face.map(place), n = new THREE.Vector3().subVectors(p[1], p[0]).cross(new THREE.Vector3().subVectors(p[2], p[0]));
+    const middle = p.reduce((s, q) => s.add(q), new THREE.Vector3()).divideScalar(p.length);
+    // Seen from outside, corners go counterclockwise. The middle of the part is near the origin, which lies inside it.
+    if (n.dot(middle.sub(new THREE.Vector3(-0.3 * (ax + bx), 0, 0.3 * (ay + by)))) < 0) p.reverse();
+    for (let i = 1; i + 1 < p.length; i++) out.push(...p[0].toArray(), ...p[i].toArray(), ...p[i + 1].toArray());
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute("position", new THREE.Float32BufferAttribute(out, 3));
+  g.computeVertexNormals();
+  return g;
+}
 
 /** The body of one kind of part, centered, in world orientation. Studs are separate. */
 function bodyGeometry({ w, d, kind, dir }: Batch, detailed: boolean): THREE.BufferGeometry {
-  if (kind === "round") return new THREE.CylinderGeometry(w / 2 - GAP / 2, w / 2 - GAP / 2, H - GAP, detailed ? 32 : 12);
-  if (kind === "slope" || kind === "inverted") {
-    const across = dir! % 2 === 0 ? d : w, [dx, dy] = [[1, 0], [0, 1], [-1, 0], [0, -1]][dir!];
-    const shape = new THREE.Shape(PROFILE[kind].map(([x, y]) => new THREE.Vector2(x * (1 - GAP / 2), (y - 0.5) * (H - GAP))));
+  const high = heightOf({ kind }) * H - GAP;
+  if (kind === "corner" || kind === "corner_inverted") return cornerGeometry(dir!, kind === "corner_inverted");
+  if (kind === "round" || kind === "round_plate") return new THREE.CylinderGeometry(w / 2 - GAP / 2, w / 2 - GAP / 2, high, detailed ? 32 : 12);
+  if (kind === "slope" || kind === "inverted" || kind === "cheese") {
+    const across = dir! % 2 === 0 ? d : w, [dx, dy] = [[1, 0], [0, 1], [-1, 0], [0, -1]][dir!], deep = kind === "cheese" ? 1 : 2;
+    const shape = new THREE.Shape(PROFILE[kind].map(([x, y]) => new THREE.Vector2(x * (1 - GAP / deep), (y - 0.5) * high)));
     const g = new THREE.ExtrudeGeometry(shape, { depth: across - GAP, bevelEnabled: false }).translate(0, 0, -(across - GAP) / 2);
     // The profile runs along the slope, and the part is as wide as it is extruded. A rotation: grid +y is world -z.
     return g.applyMatrix4(new THREE.Matrix4().set(dx, 0, dy, 0, 0, 1, 0, 0, -dy, 0, dx, 0, 0, 0, 0, 1));
   }
-  const size = [w - GAP, H - GAP, d - GAP] as const;
+  const size = [w - GAP, high, d - GAP] as const;
   return detailed ? new RoundedBoxGeometry(...size, 1, 0.045) : new THREE.BoxGeometry(...size);
 }
 
@@ -176,7 +215,7 @@ export class Viewer {
       for (const batch of layout.batches) {
         const { w, d, seen: bricks, buriedUpTo } = batch, box = bodyGeometry(batch, detailed);
         const im = new THREE.InstancedMesh(box, material(), Math.max(bricks.length, 1));
-        bricks.forEach((b, i) => im.setMatrixAt(i, m.makeTranslation(p.set(b.x + w / 2, b.y + d / 2, b.z + 0.5).applyMatrix4(world))));
+        bricks.forEach((b, i) => im.setMatrixAt(i, m.makeTranslation(p.set(b.x + w / 2, b.y + d / 2, b.z + middleOf(b)).applyMatrix4(world))));
         seen.push(im);
         const most = Math.max(1, ...buriedUpTo.map((n, z) => n - (buriedUpTo[z - 1] ?? 0)));
         cut.push(new THREE.InstancedMesh(box, material(), most));
@@ -184,7 +223,7 @@ export class Viewer {
       const count = layout.open.data.length / 4, stud = studGeometry(count + layout.mostCovered);
       const open = new THREE.InstancedMesh(stud, material(), Math.max(count, 1));
       for (let i = 0, s = layout.open.data; i < count; i++)
-        open.setMatrixAt(i, m.makeTranslation(p.set(s[4 * i] + 0.5, s[4 * i + 1] + 0.5, s[4 * i + 2] + 1).applyMatrix4(world)));
+        open.setMatrixAt(i, m.makeTranslation(p.set(s[4 * i] + 0.5, s[4 * i + 1] + 0.5, s[4 * i + 2] / 3).applyMatrix4(world)));
       const top = new THREE.InstancedMesh(stud, material(), Math.max(layout.mostCovered, 1));
       for (const im of [...seen, ...cut, open, top]) {
         im.receiveShadow = true;
@@ -222,7 +261,7 @@ export class Viewer {
       // Never the rounded corners: those would give every edge of a brick two lines.
       const edges = new THREE.EdgesGeometry(bodyGeometry(batch, batch.kind === "round"), 25).getAttribute("position");
       const l = wire(edges, Math.max(bricks.length, 1)), offset = l.geometry.getAttribute("offset").array;
-      bricks.forEach((b, i) => p.set(b.x + w / 2, b.y + d / 2, b.z + 0.5).applyMatrix4(world).toArray(offset, 3 * i));
+      bricks.forEach((b, i) => p.set(b.x + w / 2, b.y + d / 2, b.z + middleOf(b)).applyMatrix4(world).toArray(offset, 3 * i));
       this.bricks!.wires.push(l);
       this.bricks!.cutWires.push(wire(edges, cut[k].instanceMatrix.count));
     });
@@ -325,7 +364,7 @@ export class Viewer {
         const offset = cutWires[k]?.geometry.getAttribute("offset"), tint = cutWires[k]?.geometry.getAttribute("tint");
         for (let i = from; i < to; i++) {
           const br = b.buried[i];
-          p.set(br.x + b.w / 2, br.y + b.d / 2, br.z + 0.5).applyMatrix4(world);
+          p.set(br.x + b.w / 2, br.y + b.d / 2, br.z + middleOf(br)).applyMatrix4(world);
           cut[k].setMatrixAt(i - from, m.makeTranslation(p));
           cut[k].setColorAt(i - from, color(br));
           if (offset && tint) { p.toArray(offset.array, 3 * (i - from)); lineColor(color(br), line).toArray(tint.array, 3 * (i - from)); }
@@ -339,7 +378,7 @@ export class Viewer {
       // The current top layer shows all of its studs, also those the next layer will cover.
       const s = layout.coveredAt(z);
       for (let i = 0; i < s.length / 4; i++) {
-        top.setMatrixAt(i, m.makeTranslation(p.set(s[4 * i] + 0.5, s[4 * i + 1] + 0.5, s[4 * i + 2] + 1).applyMatrix4(world)));
+        top.setMatrixAt(i, m.makeTranslation(p.set(s[4 * i] + 0.5, s[4 * i + 1] + 0.5, s[4 * i + 2] / 3).applyMatrix4(world)));
         top.setColorAt(i, color(layout.bricks[s[4 * i + 3]]));
       }
       top.count = s.length / 4;

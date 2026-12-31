@@ -3,23 +3,33 @@ import { readText } from "./assets.ts";
 import type { ResultBrick, PartRow, Result } from "./pipeline.ts";
 import { DIRS, partByLdraw } from "./parts.ts";
 import { SOLID } from "./palette.ts";
-import { BRICK_LDU, STUD_LDU } from "./units.ts";
+import { BRICK_LDU, PLATE_LDU, STUD_LDU } from "./units.ts";
 
 /** An LDraw slope goes down toward -Z, which is our -y. These turn that side to +x, +y, -x and -y. All are rotations. */
 const SLOPE_TURNS = ["0 0 -1 0 1 0 1 0 0", "-1 0 0 0 1 0 0 0 -1", "0 0 1 0 1 0 -1 0 0", "1 0 0 0 1 0 0 0 1"];
 
-/** The origin of an LDraw brick is the center of its top face, below the studs. -Y is up. */
+/** The origin of an LDraw brick or plate is the center of its top face, below the studs. -Y is up. */
 export function ldrawLine(b: ResultBrick): string {
-  let x = b.x + b.w / 2, z = b.y + b.d / 2;
+  let x = b.x + b.w / 2, z = b.y + b.d / 2, up = (b.z + 1) * BRICK_LDU;
   // The long side of every brick lies on LDraw X. Turn 90 degrees when ours is on Y.
   let turn = b.w >= b.d ? "1 0 0 0 1 0 0 0 1" : "0 0 1 0 1 0 -1 0 0";
-  if (b.dir !== undefined) {
+  if (b.kind === "plate" || b.kind === "round_plate") up = b.z * BRICK_LDU + ((b.lift ?? 0) + 1) * PLATE_LDU;
+  else if (b.kind === "cheese") {
+    // The origin of a small slope is the middle of its underside.
+    up = b.z * BRICK_LDU;
+    turn = SLOPE_TURNS[b.dir!];
+  } else if (b.dir !== undefined) {
     // The origin of a slope is the middle of its full row, not of the whole part.
     x -= DIRS[b.dir][0] / 2;
     z -= DIRS[b.dir][1] / 2;
+    if (b.kind === "corner" || b.kind === "corner_inverted") {
+      // A corner slope goes down toward its -Z and its +X, and its origin is the middle of its one full cell.
+      x -= DIRS[(b.dir + 1) % 4][0] / 2;
+      z -= DIRS[(b.dir + 1) % 4][1] / 2;
+    }
     turn = SLOPE_TURNS[b.dir];
   }
-  return `1 ${b.color} ${x * STUD_LDU} ${-(b.z + 1) * BRICK_LDU} ${z * STUD_LDU} ${turn} ${b.part}.dat`;
+  return `1 ${b.color} ${x * STUD_LDU} ${-up} ${z * STUD_LDU} ${turn} ${b.part}.dat`;
 }
 
 export function toLdr(bricks: ResultBrick[], name = "model"): string {

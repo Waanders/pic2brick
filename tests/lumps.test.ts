@@ -44,4 +44,7 @@ test("the lumps do exercise slopes, mirroring and the repair", () => {
   expect(all.filter((r) => r.bricks.some((b) => b.kind)).length).toBeGreaterThan(20);
   expect(all.filter((r) => r.stats.symmetry).length).toBeGreaterThan(8);
   expect(all.filter((r) => r.stats.repair.components_before > 1).length).toBeGreaterThan(8);
-});
+  // Plates and small slopes lie on top of nearly every shape, corner slopes on some.
+  for (const kind of ["plate", "cheese"]) expect(all.filter((r) => r.bricks.some((b) => b.kind === kind)).length, kind).toBeGreaterThan(20);
+  expect(all.filter((r) => r.bricks.some((b) => b.kind === "corner" || b.kind === "corner_inverted")).length).toBeGreaterThan(3);
+}, 120_000); // 30 builds, which take 30 seconds while other test files run

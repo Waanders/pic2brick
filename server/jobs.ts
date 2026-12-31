@@ -89,7 +89,7 @@ export class Jobs {
 
   private async work(job: Job, getMesh?: (progress: StageProgress) => Promise<Uint8Array>): Promise<void> {
     try {
-      Object.assign(job, { state: "running", label: "Making the 3D shape" });
+      Object.assign(job, { state: "running", label: "Generating the 3D model" });
       if (getMesh)
         writeFileSync(this.file(job.id, "mesh.glb"), await getMesh((label, progress) => Object.assign(job, { label, progress })));
       this.save(job, { mesh_ready: true, step: 2, label: "Waiting for a free processor", progress: 0 });

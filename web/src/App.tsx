@@ -6,7 +6,7 @@ import { StartScreen } from "./StartScreen";
 import type { Config, Job, Options, Result } from "./types";
 import { ViewerPane } from "./ViewerPane";
 
-const STEPS = ["Making the 3D shape", "Choosing colors", "Placing bricks"];
+const STEPS = ["Generating the 3D model", "Choosing colors", "Placing bricks"];
 const jobInUrl = () => /^#([0-9a-f]{32})$/.exec(location.hash)?.[1] ?? null;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 

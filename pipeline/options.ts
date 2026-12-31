@@ -14,6 +14,6 @@ export interface Options {
   palette: PaletteName;
   seed: number;
   symmetry: boolean; // make both halves of a nearly mirrored model equal, bricks included
-  slopes: boolean;   // use slope parts and round bricks where the shape asks for them
+  slopes: boolean;   // use slopes, plates and round parts where the shape asks for them
 }
 export const DEFAULTS: Options = { size: 64, hollow: false, shell: 2, up: "auto", yaw: 0, palette: "common", seed: 0, symmetry: true, slopes: true };

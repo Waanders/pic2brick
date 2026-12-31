@@ -7,7 +7,7 @@ import { loadPalette } from "../pipeline/palette.ts";
 import { bricksFromVoxels } from "../pipeline/pipeline.ts";
 import { SHAPES } from "../pipeline/shapes.ts";
 import { FREE, voxelize } from "../pipeline/voxelize.ts";
-import { cellKey, cellsFromLdr, checkAll, each, HIDDEN_ONLY, samplePath, slopedCells } from "./helpers.ts";
+import { cellKey, cellsFromLdr, cellsOf, checkAll, each, HIDDEN_ONLY, samplePath, slopedCells } from "./helpers.ts";
 
 export function guarantees(name: string, cases: [size: number, hollow: boolean][]): void {
   test.each(cases)(`${name} at %i studs, hollow: %s`, async (size, hollowed) => {
@@ -22,6 +22,12 @@ export function guarantees(name: string, cases: [size: number, hollow: boolean][
     // Slopes face the same way in the file as in the result.
     const sloped = res.bricks.flatMap((b) => slopedCells(b).map((k) => `${k} ${b.kind}`)).sort();
     expect([...fromLdr.sloped].map(([k, kind]) => `${k} ${kind}`).sort()).toEqual(sloped);
+    // Small slopes too, and every cell has as many plates in the file as in the result.
+    const small = res.bricks.filter((b) => b.kind === "cheese").flatMap((b) => cellsOf(b).map((k) => `${k} ${b.dir}`)).sort();
+    expect([...fromLdr.cheese].map(([k, dir]) => `${k} ${dir}`).sort()).toEqual(small);
+    const plates = new Map<string, number>();
+    for (const b of res.bricks) if (b.kind === "plate" || b.kind === "round_plate") for (const k of cellsOf(b)) plates.set(k, (plates.get(k) ?? 0) + 1);
+    expect([...fromLdr.plates].sort()).toEqual([...plates].sort());
     // Visible colors are right, apart from the cells reported as recolored.
     let wrong = 0, visible = 0;
     each(vox.dims, (x, y, z, i) => {
