@@ -96,7 +96,7 @@ test("bad requests get a readable answer", async () => {
   await check(c.create({}, await jpeg(10_000, 6_001)), 400, "too many pixels");
   await check(c.create({}, new Uint8Array(20_000_001)), 413, "larger than");
   await check(c.create({}, new Uint8Array(21_000_000)), 413, "larger than");
-  for (const size of [500, "abc", "", 20.5]) await check(c.create({ size }, ok), 400, "size must be");
+  for (const size of [257, 15, "abc", "", 20.5]) await check(c.create({ size }, ok), 400, "size must be");
   await check(c.create({ sample: "../../etc/passwd" }), 400, "Unknown sample");
   await check(c.get("/api/jobs/nope"), 404, "does not exist");
   const { id } = await c.finish(await c.create({ sample: "duck", size: 16 }));

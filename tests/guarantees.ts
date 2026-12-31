@@ -6,8 +6,8 @@ import { loadMesh } from "../pipeline/mesh.ts";
 import { loadPalette } from "../pipeline/palette.ts";
 import { bricksFromVoxels } from "../pipeline/pipeline.ts";
 import { SHAPES } from "../pipeline/shapes.ts";
-import { voxelize } from "../pipeline/voxelize.ts";
-import { cellKey, cellsFromLdr, checkAll, each, samplePath } from "./helpers.ts";
+import { FREE, voxelize } from "../pipeline/voxelize.ts";
+import { cellKey, cellsFromLdr, checkAll, each, HIDDEN_ONLY, samplePath } from "./helpers.ts";
 
 export function guarantees(name: string, cases: [size: number, hollow: boolean][]): void {
   test.each(cases)(`${name} at %i studs, hollow: %s`, async (size, hollowed) => {
@@ -26,6 +26,11 @@ export function guarantees(name: string, cases: [size: number, hollow: boolean][
       visible++;
       wrong += +(fromJson.get(cellKey(x, y, z)) !== loadPalette().colors[vox.color[i]].code);
     });
+    // Wide bricks only where every cell is hidden.
+    const model = hollowed ? hollow(vox).model : vox;
+    for (const b of res.bricks.filter((b) => HIDDEN_ONLY.includes(b.part)))
+      for (let x = b.x; x < b.x + b.w; x++) for (let y = b.y; y < b.y + b.d; y++)
+        if (model.color[x + vox.dims[0] * (y + vox.dims[1] * b.z)] !== FREE) throw new Error(`a visible cell under wide brick ${JSON.stringify(b)}`);
     expect(wrong).toBe(res.stats.repair.recolored_cells);
     expect(wrong).toBeLessThanOrEqual(0.03 * visible + 2);
   });

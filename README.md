@@ -6,6 +6,10 @@ Turns one photo of an object into a buildable, LEGO-compatible brick model, with
 2. **Shape to colored cells.** The shape is scaled and turned into solid cells of 1 x 1 stud x 1 brick (8 x 8 x 9.6 mm), each with the nearest real brick color.
 3. **Cells to bricks.** Plain, deterministic code places the bricks, checks which brick holds on to which, and repairs loose parts.
 
+Models are 16 to 256 studs on their longest side, which is 13 cm to 2 m. The tiler uses 20 brick sizes: 1 x 1 to 1 x 16, 2 x 2 to 2 x 10, and the wide 4 x 6, 4 x 10, 4 x 12, 8 x 8 and 8 x 16. The wide ones are only placed where no part of them can be seen, so any color works for them.
+
+The largest size takes time and memory. Measured on a 4-core cloud machine: a solid ball of 256 studs took a little over 3 minutes and 1.3 GB, and has 213,000 bricks. Hollow, it took 1 minute and has 99,000. At 64 studs most models are done in seconds.
+
 ## Setup
 
 You need Node 22.18 or newer. Nothing else.
@@ -70,7 +74,8 @@ To add plates, slopes or tiles, start with `assets/parts.json`. Plates also need
 
 - **The back is a guess.** One photo cannot show it. Check the "3D shape" tab before blaming the bricks.
 - **Connected is not the same as strong.** Connections are counted in shared studs. Weak joints and tipping are flagged by simple rules, not a strength calculation.
-- **Some colors may not exist for some parts.** LDraw has no availability data. The default color list is a judgment of what is still commonly sold (`COMMON_CODES` in `pipeline/palette.ts`).
+- **Some colors may not exist for some parts.** LDraw has no availability data. The default color list is a judgment of what is still commonly sold (`COMMON_CODES` in `pipeline/palette.ts`). Which bricks count as "wide, hide them" is also a judgment (`hidden_only` in `assets/parts.json`). The long visible bricks (1 x 10 to 1 x 16, 2 x 10) exist in fewer colors than the short ones.
+- **The viewer at large sizes.** Above 20,000 visible bricks they are drawn as plain boxes, and bricks that are closed in on all sides are not drawn until you slide the layers down to them. Tested with 120,000 bricks in Chrome without a graphics card, not on phones.
 - **Building order.** A brick with nothing underneath has to be clipped to the layer above first. The building notes say how many there are.
 - **Changes to the shape.** To hold a model together, some cells may be recolored and some bricks added. Both are always reported.
 

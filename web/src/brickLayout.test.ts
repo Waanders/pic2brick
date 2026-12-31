@@ -11,8 +11,26 @@ test("counts per layer and which studs are covered", () => {
   const big = l.batches.find((b) => b.w === 4)!;
   expect(big.bricks.map((b) => b.z)).toEqual([0, 2]);
   expect(big.upTo).toEqual([1, 1, 2]);
+  expect(big.buried).toEqual([]);
   expect(l.open.upTo).toEqual([4, 4, 12]);
-  expect(l.covered.upTo).toEqual([4, 8, 8]);
   expect([...l.open.data.slice(0, 4)]).toEqual([2, 0, 0, 0]);
-  expect((l.open.data.length + l.covered.data.length) / 4).toBe(20);
+  expect([0, 1, 2].map((z) => l.coveredAt(z).length / 4)).toEqual([4, 4, 0]);
+  expect([...l.coveredAt(1).slice(0, 8)]).toEqual([0, 0, 1, 1, 0, 1, 1, 1]);
+  expect(l.mostCovered).toBe(4);
+  expect(l.open.data.length / 4 + 8).toBe(20);
+});
+
+test("only bricks with a neighbor on every side count as buried", () => {
+  // A solid 6 x 6 x 3 block of 2x2 bricks, with one cell missing on an outer wall of the middle layer.
+  const bricks = [];
+  for (let z = 0; z < 3; z++) for (let x = 0; x < 6; x += 2) for (let y = 0; y < 6; y += 2) bricks.push(brick(x, y, z, 2, 2));
+  const [l] = [layOut({ shape: [6, 6, 3], bricks })];
+  const [b] = l.batches;
+  expect(b.buried).toEqual([brick(2, 2, 1, 2, 2)]); // the center of the middle layer
+  expect(b.seen.length).toBe(26);
+  expect(b.buriedUpTo).toEqual([0, 1, 1]);
+  expect(b.seenUpTo).toEqual([9, 17, 26]);
+  // Open up the wall next to it: the center brick now has a free side.
+  const hole = bricks.filter((k) => !(k.x === 0 && k.y === 2 && k.z === 1));
+  expect(layOut({ shape: [6, 6, 3], bricks: hole }).batches[0].buried).toEqual([]);
 });

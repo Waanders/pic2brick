@@ -2,13 +2,30 @@ import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { RoundedBoxGeometry } from "three/examples/jsm/geometries/RoundedBoxGeometry.js";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
-import { layOut, type BrickLayout, type Studs } from "./brickLayout";
+import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
+import { layOut, type BrickLayout } from "./brickLayout";
 import type { Brick, Result } from "./types";
 
 const H = 9.6 / 8;           // brick height in studs
 const GAP = 0.02;            // visible joint between bricks
 const STUD_R = 0.3, STUD_H = 0.2125; // 4.8 mm across, 1.7 mm high
 const SUPPORT = new THREE.Color("#ff00c8");
+/** Above this many bricks they are drawn as plain boxes, which takes a ninth of the triangles. */
+const DETAILED = 20_000;
+
+/** A stud without its underside. Fewer sides when there are very many. */
+function studGeometry(count: number): THREE.BufferGeometry {
+  const sides = count <= 30_000 ? 16 : count <= 150_000 ? 10 : 6;
+  const wall = new THREE.CylinderGeometry(STUD_R, STUD_R, STUD_H, sides, 1, true);
+  const cap = new THREE.CircleGeometry(STUD_R, sides).rotateX(-Math.PI / 2).translate(0, STUD_H / 2, 0);
+  return mergeGeometries([wall, cap]).translate(0, STUD_H / 2 - GAP / 2, 0);
+}
+
+/** Draws the 12 edges of every brick of one size. Each brick has its own place and color. */
+const LINES = {
+  vertexShader: "attribute vec3 offset; attribute vec3 tint; varying vec3 vTint; void main() { vTint = tint; gl_Position = projectionMatrix * modelViewMatrix * vec4(position + offset, 1.0); }",
+  fragmentShader: "uniform float opacity; varying vec3 vTint; void main() { gl_FragColor = vec4(vTint, opacity);\n#include <colorspace_fragment>\n}",
+};
 
 export type Mode = "bricks" | "mesh";
 
@@ -20,7 +37,7 @@ function gridToWorld([nx, ny]: readonly number[]): THREE.Matrix4 {
 function dispose(o: THREE.Object3D) {
   o.traverse((c) => {
     if (c instanceof THREE.InstancedMesh) c.dispose();
-    if (c instanceof THREE.Mesh) {
+    if (c instanceof THREE.Mesh || c instanceof THREE.LineSegments) {
       c.geometry.dispose();
       for (const m of [c.material].flat()) {
         for (const v of Object.values(m)) if (v instanceof THREE.Texture) v.dispose();
@@ -40,13 +57,20 @@ export class Viewer {
   private floor: THREE.Mesh;
   private observer: ResizeObserver;
   private pending = 0;
-  private bricks: { group: THREE.Group; meshes: THREE.InstancedMesh[]; open: THREE.InstancedMesh; top: THREE.InstancedMesh;
-    layout: BrickLayout; result: Result } | null = null;
+  private bricks: {
+    group: THREE.Group;
+    seen: THREE.InstancedMesh[]; // per footprint: the bricks with an open side
+    cut: THREE.InstancedMesh[];  // per footprint: the hidden bricks of the top layer, refilled when the layer changes
+    open: THREE.InstancedMesh; top: THREE.InstancedMesh; // studs, same idea
+    lines: THREE.Group | null; wires: THREE.LineSegments<THREE.InstancedBufferGeometry>[]; // made when first asked for
+    layout: BrickLayout; result: Result; world: THREE.Matrix4;
+  } | null = null;
   private mesh: THREE.Group | null = null;
   private meshToken = 0;
   private mode: Mode = "bricks";
   private layer = Infinity;
   private showSupport = false;
+  private wire = false;
 
   constructor(host: HTMLElement) {
     this.renderer = new THREE.WebGLRenderer({ antialias: true });
@@ -64,6 +88,7 @@ export class Viewer {
     this.floor.receiveShadow = true;
     this.scene.add(this.floor);
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
+    this.controls.zoomToCursor = true; // large models need zooming in on a detail, not only on the middle
     this.controls.addEventListener("change", this.draw);
     this.frame([32, 32, 26]);
     this.observer = new ResizeObserver(() => {
@@ -109,46 +134,63 @@ export class Viewer {
   }
 
   setResult(result: Result | null) {
-    if (this.bricks) dispose(this.bricks.group);
+    if (this.bricks) { dispose(this.bricks.group); if (this.bricks.lines) dispose(this.bricks.lines); }
     this.bricks = null;
     if (result) {
-      const layout = layOut(result);
-      const world = gridToWorld(result.shape);
-      const group = new THREE.Group();
+      const layout = layOut(result), world = gridToWorld(result.shape), group = new THREE.Group();
       const material = () => new THREE.MeshStandardMaterial({ roughness: 0.45, metalness: 0 });
+      const detailed = layout.batches.reduce((n, b) => n + b.seen.length, 0) <= DETAILED;
       const m = new THREE.Matrix4(), p = new THREE.Vector3();
-      const meshes = layout.batches.map(({ w, d, bricks }) => {
-        const im = new THREE.InstancedMesh(new RoundedBoxGeometry(w - GAP, H - GAP, d - GAP, 1, 0.045), material(), bricks.length);
-        bricks.forEach((b, i) => {
-          p.set(b.x + w / 2, b.y + d / 2, b.z + 0.5).applyMatrix4(world);
-          im.setMatrixAt(i, m.makeTranslation(p));
-        });
-        return im;
-      });
-      const stud = () => new THREE.CylinderGeometry(STUD_R, STUD_R, STUD_H, 16).translate(0, STUD_H / 2 - GAP / 2, 0);
-      const place = (s: Studs) => {
-        const im = new THREE.InstancedMesh(stud(), material(), Math.max(s.data.length / 4, 1));
-        for (let i = 0; i < s.data.length / 4; i++) {
-          p.set(s.data[4 * i] + 0.5, s.data[4 * i + 1] + 0.5, s.data[4 * i + 2] + 1).applyMatrix4(world);
-          im.setMatrixAt(i, m.makeTranslation(p));
-        }
-        return im;
-      };
-      const biggest = Math.max(1, ...layout.covered.upTo.map((n, i) => n - (layout.covered.upTo[i - 1] ?? 0)));
-      const open = place(layout.open);
-      const top = new THREE.InstancedMesh(stud(), material(), biggest);
-      for (const im of [...meshes, open, top]) {
-        im.castShadow = im.receiveShadow = true;
+      const seen: THREE.InstancedMesh[] = [], cut: THREE.InstancedMesh[] = [];
+      for (const { w, d, seen: bricks, buriedUpTo } of layout.batches) {
+        const size = [w - GAP, H - GAP, d - GAP] as const;
+        const box = detailed ? new RoundedBoxGeometry(...size, 1, 0.045) : new THREE.BoxGeometry(...size);
+        const im = new THREE.InstancedMesh(box, material(), Math.max(bricks.length, 1));
+        bricks.forEach((b, i) => im.setMatrixAt(i, m.makeTranslation(p.set(b.x + w / 2, b.y + d / 2, b.z + 0.5).applyMatrix4(world))));
+        seen.push(im);
+        const most = Math.max(1, ...buriedUpTo.map((n, z) => n - (buriedUpTo[z - 1] ?? 0)));
+        cut.push(new THREE.InstancedMesh(box, material(), most));
+      }
+      const count = layout.open.data.length / 4, stud = studGeometry(count + layout.mostCovered);
+      const open = new THREE.InstancedMesh(stud, material(), Math.max(count, 1));
+      for (let i = 0, s = layout.open.data; i < count; i++)
+        open.setMatrixAt(i, m.makeTranslation(p.set(s[4 * i] + 0.5, s[4 * i + 1] + 0.5, s[4 * i + 2] + 1).applyMatrix4(world)));
+      const top = new THREE.InstancedMesh(stud, material(), Math.max(layout.mostCovered, 1));
+      for (const im of [...seen, ...cut, open, top]) {
+        im.receiveShadow = true;
+        im.castShadow = detailed || (im !== open && im !== top);
         im.frustumCulled = false;
         group.add(im);
       }
       this.scene.add(group);
-      this.bricks = { group, meshes, open, top, layout, result };
+      this.bricks = { group, seen, cut, open, top, lines: null, wires: [], layout, result, world };
       this.paint();
       this.alignMesh();
       this.frame(result.shape);
     }
     this.apply();
+  }
+
+  /** The wireframe: one set of lines per footprint. Only made when someone asks for it. */
+  private makeLines() {
+    const { layout, world } = this.bricks!, lines = new THREE.Group(), p = new THREE.Vector3();
+    // With very many bricks the lines turn see-through, so that dense parts look darker instead of solid.
+    const opacity = Math.min(1, Math.max(0.15, 6000 / layout.bricks.length));
+    const material = new THREE.ShaderMaterial({ ...LINES, uniforms: { opacity: { value: opacity } }, transparent: opacity < 1, depthWrite: opacity === 1 });
+    this.bricks!.wires = layout.batches.map(({ w, d, bricks }) => {
+      const g = new THREE.InstancedBufferGeometry(), offset = new Float32Array(3 * bricks.length);
+      g.setAttribute("position", new THREE.EdgesGeometry(new THREE.BoxGeometry(w - GAP, H - GAP, d - GAP)).getAttribute("position"));
+      bricks.forEach((b, i) => p.set(b.x + w / 2, b.y + d / 2, b.z + 0.5).applyMatrix4(world).toArray(offset, 3 * i));
+      g.setAttribute("offset", new THREE.InstancedBufferAttribute(offset, 3));
+      g.setAttribute("tint", new THREE.InstancedBufferAttribute(new Float32Array(3 * bricks.length), 3));
+      const l = new THREE.LineSegments(g, material);
+      l.frustumCulled = false;
+      lines.add(l);
+      return l;
+    });
+    this.scene.add(lines);
+    this.bricks!.lines = lines;
+    this.paint();
   }
 
   private colors() {
@@ -158,11 +200,18 @@ export class Viewer {
 
   private paint() {
     if (!this.bricks) return;
-    const { layout, meshes, open } = this.bricks;
-    const color = this.colors();
+    const { layout, seen, open, wires } = this.bricks, color = this.colors(), dark = new THREE.Color();
     layout.batches.forEach((b, k) => {
-      b.bricks.forEach((br, i) => meshes[k].setColorAt(i, color(br)));
-      meshes[k].instanceColor!.needsUpdate = true;
+      b.seen.forEach((br, i) => seen[k].setColorAt(i, color(br)));
+      if (seen[k].instanceColor) seen[k].instanceColor.needsUpdate = true;
+      const tint = wires[k]?.geometry.getAttribute("tint");
+      if (!tint) return;
+      // Lines are thin, so they are drawn darker than the brick, and light colors much darker, to stay visible.
+      b.bricks.forEach((br, i) => {
+        const c = color(br), light = 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
+        dark.copy(c).multiplyScalar(Math.min(0.55, 0.16 / Math.max(light, 1e-6))).toArray(tint.array, 3 * i);
+      });
+      tint.needsUpdate = true;
     });
     for (let i = 0; i < layout.open.data.length / 4; i++) open.setColorAt(i, color(layout.bricks[layout.open.data[4 * i + 3]]));
     if (open.instanceColor) open.instanceColor.needsUpdate = true;
@@ -178,7 +227,7 @@ export class Viewer {
     const wrap = new THREE.Group();
     wrap.add(gltf.scene);
     if (token !== this.meshToken) return dispose(wrap);
-    gltf.scene.traverse((o) => { if (o instanceof THREE.Mesh) o.castShadow = o.receiveShadow = true; });
+    gltf.scene.traverse((o) => { if (o instanceof THREE.Mesh) o.receiveShadow = true; });
     this.mesh = wrap;
     this.scene.add(wrap);
     this.alignMesh();
@@ -206,26 +255,47 @@ export class Viewer {
   setMode(mode: Mode) { this.mode = mode; this.apply(); }
   setLayer(layer: number) { this.layer = layer; this.apply(); }
   setShowSupport(on: boolean) { this.showSupport = on; this.paint(); this.apply(); }
+  setWireframe(on: boolean) { this.wire = on; this.apply(); }
 
   private apply() {
     const wantMesh = this.mode === "mesh" || !this.bricks;
-    if (this.mesh) this.mesh.visible = wantMesh;
+    if (this.mesh) {
+      this.mesh.visible = wantMesh;
+      this.mesh.traverse((o) => {
+        if (!(o instanceof THREE.Mesh)) return;
+        o.castShadow = !this.wire;
+        for (const m of [o.material].flat()) m.wireframe = this.wire;
+      });
+    }
     if (this.bricks) {
-      const { group, meshes, open, top, layout, result } = this.bricks;
-      group.visible = !wantMesh;
+      if (this.wire && !wantMesh && !this.bricks.lines) this.makeLines();
+      const { group, seen, cut, open, top, lines, wires, layout, result, world } = this.bricks;
+      group.visible = !wantMesh && !this.wire;
+      if (lines) lines.visible = !wantMesh && this.wire;
       const z = Math.min(this.layer, result.shape[2]) - 1;
-      meshes.forEach((m, i) => { m.count = layout.batches[i].upTo[z]; });
+      const p = new THREE.Vector3(), m = new THREE.Matrix4(), color = this.colors();
+      layout.batches.forEach((b, k) => {
+        if (wires[k]) wires[k].geometry.instanceCount = b.upTo[z];
+        seen[k].count = b.seenUpTo[z];
+        // Hidden bricks show their top while their layer is the top one.
+        const from = b.buriedUpTo[z - 1] ?? 0, to = b.buriedUpTo[z];
+        for (let i = from; i < to; i++) {
+          const br = b.buried[i];
+          cut[k].setMatrixAt(i - from, m.makeTranslation(p.set(br.x + b.w / 2, br.y + b.d / 2, br.z + 0.5).applyMatrix4(world)));
+          cut[k].setColorAt(i - from, color(br));
+        }
+        cut[k].count = to - from;
+        cut[k].instanceMatrix.needsUpdate = true;
+        if (cut[k].instanceColor) cut[k].instanceColor.needsUpdate = true;
+      });
       open.count = layout.open.upTo[z];
       // The current top layer shows all of its studs, also those the next layer will cover.
-      const from = layout.covered.upTo[z - 1] ?? 0, to = layout.covered.upTo[z], s = layout.covered.data;
-      const world = gridToWorld(result.shape), p = new THREE.Vector3(), m = new THREE.Matrix4();
-      const color = this.colors();
-      for (let i = from; i < to; i++) {
-        p.set(s[4 * i] + 0.5, s[4 * i + 1] + 0.5, s[4 * i + 2] + 1).applyMatrix4(world);
-        top.setMatrixAt(i - from, m.makeTranslation(p));
-        top.setColorAt(i - from, color(layout.bricks[s[4 * i + 3]]));
+      const s = layout.coveredAt(z);
+      for (let i = 0; i < s.length / 4; i++) {
+        top.setMatrixAt(i, m.makeTranslation(p.set(s[4 * i] + 0.5, s[4 * i + 1] + 0.5, s[4 * i + 2] + 1).applyMatrix4(world)));
+        top.setColorAt(i, color(layout.bricks[s[4 * i + 3]]));
       }
-      top.count = to - from;
+      top.count = s.length / 4;
       top.instanceMatrix.needsUpdate = true;
       if (top.instanceColor) top.instanceColor.needsUpdate = true;
     }
@@ -233,11 +303,11 @@ export class Viewer {
   }
 
   destroy() {
+    this.setResult(null);
     cancelAnimationFrame(this.pending);
     this.meshToken++;
     this.observer.disconnect();
     this.controls.dispose();
-    if (this.bricks) dispose(this.bricks.group);
     if (this.mesh) dispose(this.mesh);
     this.renderer.dispose();
     this.renderer.domElement.remove();

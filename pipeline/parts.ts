@@ -6,14 +6,17 @@
  */
 import { readText } from "./assets.ts";
 
-/** short and long are in studs. LDraw models every one of these with the long side on X. */
-export interface Part { short: number; long: number; ldraw: string; name: string }
+/**
+ * short and long are in studs. LDraw models every one of these with the long side on X.
+ * hiddenOnly: use it only where no cell of it is visible, because it exists in few colors.
+ */
+export interface Part { short: number; long: number; ldraw: string; name: string; hiddenOnly: boolean }
 
 const raw = JSON.parse(readText("parts.json")) as {
-  families: Record<string, { parts: { size: [number, number]; ldraw: string; name: string }[] }>;
+  families: Record<string, { parts: { size: [number, number]; ldraw: string; name: string; hidden_only?: boolean }[] }>;
 };
 export const CATALOG: Part[] = raw.families.brick.parts.map((p) => ({
-  short: Math.min(...p.size), long: Math.max(...p.size), ldraw: p.ldraw, name: p.name,
+  short: Math.min(...p.size), long: Math.max(...p.size), ldraw: p.ldraw, name: p.name, hiddenOnly: p.hidden_only === true,
 }));
 
 const bySize = new Map(CATALOG.map((p) => [`${p.short}x${p.long}`, p]));
@@ -23,9 +26,9 @@ export function partFor(w: number, d: number): Part {
   return p;
 }
 
-/** Every [x size, y size] footprint in both orientations, largest first. */
-export const FOOTPRINTS: [number, number][] = CATALOG
-  .flatMap((p): [number, number][] => (p.short === p.long ? [[p.short, p.long]] : [[p.short, p.long], [p.long, p.short]]))
+/** Every [x size, y size, hidden only] footprint in both orientations, largest first. */
+export const FOOTPRINTS: [number, number, boolean][] = CATALOG
+  .flatMap((p): [number, number, boolean][] => (p.short === p.long ? [[p.short, p.long, p.hiddenOnly]] : [[p.short, p.long, p.hiddenOnly], [p.long, p.short, p.hiddenOnly]]))
   .sort((a, b) => b[0] * b[1] - a[0] * a[1] || a[0] - b[0]);
 /** Lengths of the 1-wide bricks, longest first. */
 export const BEAM_LENGTHS = CATALOG.filter((p) => p.short === 1).map((p) => p.long).sort((a, b) => b - a);

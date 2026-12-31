@@ -56,3 +56,15 @@ test("layers interlock: in a solid block, few joints run straight through two la
   expect(aligned / total).toBeLessThan(0.15);
   expect(res.bricks.length).toBeLessThanOrEqual((1.35 * 16 * 16 * 6) / 16);
 });
+
+test("large bricks fill the inside, and only the inside", () => {
+  const dims: Dims = [40, 40, 8], res = bricksFromVoxels(grid(dims, () => true));
+  const wide = res.bricks.filter((b) => Math.min(b.w, b.d) >= 4), long = res.bricks.filter((b) => Math.max(b.w, b.d) >= 10 && Math.min(b.w, b.d) <= 2);
+  expect(wide.length).toBeGreaterThan(30);
+  expect(long.length).toBeGreaterThan(10);
+  expect(wide.every((b) => b.interior && b.z > 0 && b.z < 7 && b.x > 0 && b.y > 0 && b.x + b.w < 40 && b.y + b.d < 40)).toBe(true);
+  // Hidden bricks average more cells than the largest visible brick (2 x 10) has.
+  const hidden = res.bricks.filter((b) => b.interior);
+  expect(hidden.reduce((n, b) => n + b.w * b.d, 0) / hidden.length).toBeGreaterThan(30);
+  expect(res.stats.single_connected).toBe(true);
+});

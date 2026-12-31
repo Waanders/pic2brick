@@ -73,7 +73,8 @@ export class Repairer {
   /** Bricks covering both cells that would clip onto the group and onto something else, best first. */
   private bridges(group: Set<number>, { z, ax, ay, bx, by }: Pair, recolor: boolean): Option[] {
     const { lay } = this, { ids, req, dims } = lay, s = dims[0] * dims[1], out: Option[] = [];
-    for (const [w, d] of FOOTPRINTS)
+    for (const [w, d, hiddenOnly] of FOOTPRINTS) {
+      if (hiddenOnly) continue; // a bridge is small, and usually visible
       for (let x = Math.max(ax, bx) - w + 1; x <= Math.min(ax, bx); x++)
         for (let y = Math.max(ay, by) - d + 1; y <= Math.min(ay, by); y++) {
           if (x < 0 || y < 0 || x + w > dims[0] || y + d > dims[1]) continue;
@@ -103,6 +104,7 @@ export class Repairer {
           });
           if (mine || swallows) out.push({ brick, recolored, grip: Math.min(others, mine || 9, 4) });
         }
+    }
     return out.sort((p, q) => p.recolored - q.recolored || q.grip - p.grip || q.brick.w * q.brick.d - p.brick.w * p.brick.d
       || p.brick.x - q.brick.x || p.brick.y - q.brick.y || p.brick.w - q.brick.w);
   }

@@ -1,6 +1,9 @@
-/** The settings. The web page uses this file too, so it only imports types. */
+/** The settings. The web page uses this file too, so it imports nothing but types. */
 import type { PaletteName } from "./palette.ts";
 import type { Up } from "./voxelize.ts";
+
+/** Longest side in studs. The web page offers MIN_SIZE and up, the command line also takes smaller models. */
+export const MIN_SIZE = 16, MAX_SIZE = 256;
 
 export interface Options {
   size: number;     // longest side in studs
@@ -11,4 +14,4 @@ export interface Options {
   palette: PaletteName;
   seed: number;
 }
-export const DEFAULTS: Options = { size: 32, hollow: false, shell: 2, up: "auto", yaw: 0, palette: "common", seed: 0 };
+export const DEFAULTS: Options = { size: 64, hollow: false, shell: 2, up: "auto", yaw: 0, palette: "common", seed: 0 };

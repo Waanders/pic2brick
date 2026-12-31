@@ -6,7 +6,7 @@
  * that touches no brick in the layers above and below.
  *
  * Each layer is tiled bottom-up with several deterministic greedy passes and the best is
- * kept. Then small bricks and their neighbors are repeatedly re-tiled.
+ * kept. Then small bricks and their neighbors are re-tiled, a fixed number of rounds.
  */
 import type { Dims } from "./grid.ts";
 import { FOOTPRINTS } from "./parts.ts";
@@ -23,6 +23,10 @@ export interface Brick {
 /** x0, y0 inclusive, x1, y1 exclusive. */
 export interface Win { x0: number; y0: number; x1: number; y1: number }
 export interface Swap { old: [number, Brick][]; added: number[] }
+/** See Layout.fits. */
+export interface Fits { n: number; nx: number; todo: number; m: number; cands: Int32Array; base: Float32Array }
+/** Footprint sizes as plain number arrays, for the inner loops. */
+const FW = Int32Array.from(FOOTPRINTS, (f) => f[0]), FD = Int32Array.from(FOOTPRINTS, (f) => f[1]), HIDDEN = Uint8Array.from(FOOTPRINTS, (f) => +f[2]);
 export type Rng = () => number;
 
 /** mulberry32: small, fast, and the same on every machine. */
@@ -130,16 +134,17 @@ export class Layout {
   }
 
   /**
-   * Greedy exact cover of a window by bricks, best score first.
+   * Every brick that fits in a window of layer z, with its score before direction and noise.
    * need: FREE, EMPTY or color per window cell, at (x - x0) + width * (y - y0).
-   * along: 0 prefers bricks along x, 1 along y. rng adds random noise of up to `jitter` to each score.
    */
-  tile(need: Int16Array, win: Win, z: number, along: number, rng?: Rng, jitter = 1.5): Brick[] {
-    const nx = win.x1 - win.x0, ny = win.y1 - win.y0, n = nx * ny;
+  fits(need: Int16Array, win: Win, z: number): Fits | null {
+    const nx = win.x1 - win.x0, ny = win.y1 - win.y0, n = nx * ny, W = nx + 1, size = W * (ny + 1);
     let todo = 0;
-    const full = new Int32Array((nx + 1) * (ny + 1)); // integral image of the cells to cover
-    // Prefix sums of joints in the neighboring layers. jx: left edge of cell x, summed over y. jy: lower edge of cell y, over x.
-    const jx = new Int32Array((nx + 1) * (ny + 1)), jy = new Int32Array((nx + 1) * (ny + 1)), W = nx + 1;
+    // Integral images: cells to cover, and cells with a visible color.
+    const full = new Int32Array(size), vis = new Int32Array(size);
+    // Joints in the neighboring layers. jx: on the left edge of column x, summed over the rows below y.
+    // jy: on the lower edge of row y, summed over the columns left of x. sx and sy sum those once more, over x and over y.
+    const jx = new Int32Array(size), jy = new Int32Array(size), sx = new Int32Array(size), sy = new Int32Array(size);
     for (let y = 0; y <= ny; y++)
       for (let x = 0; x <= nx; x++) {
         const c = x + W * y;
@@ -151,24 +156,31 @@ export class Layout {
           const i = this.at(win.x0 + x - 1, win.y0 + y, z);
           jy[c] = jy[c - 1] + (win.y0 + y > 0 && win.y0 + y < this.dims[1] ? this.joints(i - this.dims[0], i, z) : 0);
         }
+        sx[c] = jx[c] + (x > 0 ? sx[c - 1] : 0);
+        sy[c] = jy[c] + (y > 0 ? sy[c - W] : 0);
         if (x > 0 && y > 0) {
-          const f = need[x - 1 + nx * (y - 1)] !== EMPTY ? 1 : 0;
+          const v = need[x - 1 + nx * (y - 1)], f = v !== EMPTY ? 1 : 0;
           todo += f;
           full[c] = f + full[c - 1] + full[c - W] - full[c - W - 1];
+          vis[c] = (v >= 0 ? 1 : 0) + vis[c - 1] + vis[c - W] - vis[c - W - 1];
         }
       }
-    if (!todo) return [];
+    if (!todo) return null;
 
-    // One number per candidate: the score (inverted) in the high digits, the candidate in the low 18 bits.
-    const keys = new Float64Array(FOOTPRINTS.length * n);
+    let most = 0;
+    for (let s = 0; s < FW.length; s++) most += Math.max(nx - FW[s] + 1, 0) * Math.max(ny - FD[s] + 1, 0);
+    const cands = new Int32Array(most), base = new Float32Array(most);
     let m = 0;
-    FOOTPRINTS.forEach(([w, d], s) => {
+    for (let s = 0; s < FW.length; s++) {
+      const w = FW[s], d = FD[s], hiddenOnly = HIDDEN[s];
       for (let y = 0; y + d <= ny; y++)
         for (let x = 0; x + w <= nx; x++) {
           const a = x + W * y, b = a + W * d;
           if (full[b + w] - full[a + w] - full[b] + full[a] !== w * d) continue;
+          const visible = vis[b + w] - vis[a + w] - vis[b] + vis[a];
+          if (visible && hiddenOnly) continue;
           let color = FREE, ok = true;
-          for (let j = 0; j < d && ok; j++)
+          for (let j = 0; visible && j < d && ok; j++)
             for (let i = 0; i < w; i++) {
               const c = need[x + i + nx * (y + j)];
               if (c === FREE || c === color) continue;
@@ -176,17 +188,54 @@ export class Layout {
               color = c;
             }
           if (!ok) continue;
-          let score = w * d;
-          for (let i = 0; i <= w; i++) score += (i === 0 || i === w ? -0.55 : 0.25) * (jx[b + i] - jx[a + i]);
-          for (let j = 0; j <= d; j++) score += (j === 0 || j === d ? -0.55 : 0.25) * (jy[a + W * j + w] - jy[a + W * j]);
-          if (w !== d && w > d === (along === 0)) score += 0.6;
-          if (rng) score += rng() * jitter;
-          keys[m++] = (65536 - Math.round(score * 1024)) * 262144 + s * n + x + nx * y;
+          // Joints of the neighboring layers under and over this brick: bad along its edges, good when it covers them.
+          const edges = jx[b] - jx[a] + jx[b + w] - jx[a + w] + jy[a + w] - jy[a] + jy[b + w] - jy[b];
+          const all = sx[b + w] - sx[a + w] - (x > 0 ? sx[b - 1] - sx[a - 1] : 0) + sy[b + w] - sy[b] - (y > 0 ? sy[a - W + w] - sy[a - W] : 0);
+          base[m] = w * d + 0.25 * all - 0.8 * edges;
+          cands[m++] = s * n + x + nx * y;
         }
-    });
-    const order = keys.subarray(0, m).sort(), taken = new Uint8Array(n), out: Brick[] = [];
+    }
+    return { n, nx, todo, m, cands, base };
+  }
+
+  /**
+   * Greedy exact cover of a window by bricks, best score first.
+   * along: 0 prefers bricks along x, 1 along y. rng adds random noise of up to `jitter` to each score.
+   * fits: pass the result of fits() to tile the same window several ways.
+   */
+  tile(need: Int16Array, win: Win, z: number, along: number, rng?: Rng, jitter = 1.5, fits = this.fits(need, win, z)): Brick[] {
+    if (!fits) return [];
+    const { n, nx, m, cands, base } = fits, scores = new Int32Array(m);
+    let low = Infinity, high = -Infinity;
+    for (let q = 0; q < m; q++) { // in steps of 1/1024
+      const s = (cands[q] / n) | 0, w = FW[s], d = FD[s];
+      let score = base[q];
+      if (w !== d && w > d === (along === 0)) score += 0.6;
+      if (rng) score += rng() * jitter;
+      const key = Math.round(score * 1024);
+      if (key < low) low = key;
+      if (key > high) high = key;
+      scores[q] = key;
+    }
+    // Best score first, ties in the order of fits().
+    const order = new Int32Array(m);
+    if (m < 20_000) {
+      const keys = new Float64Array(m);
+      for (let q = 0; q < m; q++) keys[q] = (high - scores[q]) * 4294967296 + cands[q];
+      keys.sort();
+      for (let q = 0; q < m; q++) order[q] = keys[q] % 4294967296;
+    } else { // a counting sort, because there can be millions
+      const first = new Int32Array(high - low + 2);
+      for (let q = 0; q < m; q++) first[high - scores[q] + 1]++;
+      for (let k = 1; k < first.length; k++) first[k] += first[k - 1];
+      for (let q = 0; q < m; q++) order[first[high - scores[q]]++] = cands[q];
+    }
+    const taken = new Uint8Array(n), out: Brick[] = [];
+    let { todo } = fits;
     for (let q = 0; q < m && todo > 0; q++) {
-      const c = order[q] % 262144, cell = c % n, [w, d] = FOOTPRINTS[(c - cell) / n], x = cell % nx, y = (cell - x) / nx;
+      const c = order[q], cell = c % n;
+      if (taken[cell]) continue;
+      const s = (c - cell) / n, w = FW[s], d = FD[s], x = cell % nx, y = (cell - x) / nx;
       let color = FREE, free = true;
       for (let j = 0; j < d && free; j++)
         for (let i = 0; i < w; i++) {
@@ -226,15 +275,16 @@ export class Layout {
   }
 }
 
-export interface BuildOptions { seed?: number; tries?: number; polish?: number; progress?: (f: number) => void }
+export interface BuildOptions { seed?: number; tries?: number; rounds?: number; progress?: (f: number) => void }
 
-export function build(req: Int16Array, dims: Dims, { seed = 0, tries = 6, polish = 30_000, progress }: BuildOptions = {}): Layout {
+export function build(req: Int16Array, dims: Dims, { seed = 0, tries = 6, rounds = 12, progress }: BuildOptions = {}): Layout {
   const rng = random(seed), lay = new Layout(req, dims), whole = lay.whole(), area = dims[0] * dims[1];
   for (let z = 0; z < dims[2]; z++) {
+    const need = req.subarray(z * area, (z + 1) * area), fits = lay.fits(need, whole, z);
     let best: Brick[] = [], bestE = Infinity;
     for (let t = 0; t < tries; t++) {
       // Alternate the main direction per layer. The first two tries are plain, the rest jittered.
-      const cand = lay.tile(req.subarray(z * area, (z + 1) * area), whole, z, (z + t) % 2, t >= 2 ? rng : undefined);
+      const cand = lay.tile(need, whole, z, (z + t) % 2, t >= 2 ? rng : undefined, undefined, fits);
       const token = lay.swap([], cand), e = lay.energy(whole, z);
       lay.undo(token);
       if (e < bestE - 1e-9) { best = cand; bestE = e; }
@@ -244,19 +294,18 @@ export function build(req: Int16Array, dims: Dims, { seed = 0, tries = 6, polish
   }
 
   // Polish: re-tile around small bricks, keep any change that does not make it worse.
-  const small = () => [...lay.bricks].filter(([, b]) => b.w * b.d <= 2).map(([id]) => id);
-  let spent = 0;
-  for (let round = 0; round < 12 && spent < polish; round++)
-    for (const id of small()) {
+  for (let round = 0; round < rounds; round++) {
+    const small = [...lay.bricks].filter(([, b]) => b.w * b.d <= 2).map(([id]) => id);
+    small.forEach((id, k) => {
       const b = lay.bricks.get(id);
-      if (!b) continue;
-      if (spent++ >= polish) break;
-      if (spent % 1000 === 0) progress?.(0.6 + (0.4 * spent) / polish);
+      if (!b) return;
+      if (k % 1000 === 0) progress?.(0.6 + (0.4 * (round + k / small.length)) / rounds);
       const group = lay.inWindow(lay.window([id], 1), b.z);
-      if (group.length < 2) continue;
+      if (group.length < 2) return;
       const near = lay.window(group, 1), before = lay.energy(near, b.z);
       const token = lay.swap(group, lay.retile(group, b.z, rng() < 0.5 ? 0 : 1, rng));
       if (lay.energy(near, b.z) > before + 1e-9) lay.undo(token);
-    }
+    });
+  }
   return lay;
 }

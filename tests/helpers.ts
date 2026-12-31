@@ -9,7 +9,11 @@ import { EMPTY, FREE, type VoxelModel } from "../pipeline/voxelize.ts";
 const SIZES: Record<string, [number, number]> = {
   3005: [1, 1], 3004: [1, 2], 3622: [1, 3], 3010: [1, 4], 3009: [1, 6], 3008: [1, 8],
   3003: [2, 2], 3002: [2, 3], 3001: [2, 4], 2456: [2, 6], 3007: [2, 8],
+  6111: [1, 10], 6112: [1, 12], 2465: [1, 16], 3006: [2, 10],
+  2356: [4, 6], 6212: [4, 10], 4202: [4, 12], 4201: [8, 8], 4204: [8, 16],
 };
+/** Wide bricks exist in few colors, so they may only sit where nobody can see them. */
+export const HIDDEN_ONLY = ["2356", "6212", "4202", "4201", "4204"];
 export const SAMPLE_NAMES = ["duck", "robot", "mushroom", "avocado"];
 export const samplePath = (name: string) => new URL(`../assets/samples/${name}.glb`, import.meta.url).pathname;
 export const sampleBytes = (name: string) => new Uint8Array(readFileSync(samplePath(name)));

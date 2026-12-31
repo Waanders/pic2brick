@@ -1,5 +1,6 @@
 {
-  "source": "LDraw parts library. Verify with npm run verify-parts",
+  "source": "LDraw parts library. Verify with: npm run verify-parts",
+  "notes": "hidden_only: used only where no cell of the brick is visible, because these wide bricks exist in few colors. That is a judgment, LDraw has no availability data.",
   "families": {
     "brick": {
       "height_ldu": 24,
@@ -10,11 +11,20 @@
         {"size": [1, 4], "ldraw": "3010", "name": "Brick 1 x 4"},
         {"size": [1, 6], "ldraw": "3009", "name": "Brick 1 x 6"},
         {"size": [1, 8], "ldraw": "3008", "name": "Brick 1 x 8"},
+        {"size": [1, 10], "ldraw": "6111", "name": "Brick 1 x 10"},
+        {"size": [1, 12], "ldraw": "6112", "name": "Brick 1 x 12"},
+        {"size": [1, 16], "ldraw": "2465", "name": "Brick 1 x 16"},
         {"size": [2, 2], "ldraw": "3003", "name": "Brick 2 x 2"},
         {"size": [2, 3], "ldraw": "3002", "name": "Brick 2 x 3"},
         {"size": [2, 4], "ldraw": "3001", "name": "Brick 2 x 4"},
         {"size": [2, 6], "ldraw": "2456", "name": "Brick 2 x 6"},
-        {"size": [2, 8], "ldraw": "3007", "name": "Brick 2 x 8"}
+        {"size": [2, 8], "ldraw": "3007", "name": "Brick 2 x 8"},
+        {"size": [2, 10], "ldraw": "3006", "name": "Brick 2 x 10"},
+        {"size": [4, 6], "ldraw": "2356", "name": "Brick 4 x 6", "hidden_only": true},
+        {"size": [4, 10], "ldraw": "6212", "name": "Brick 4 x 10", "hidden_only": true},
+        {"size": [4, 12], "ldraw": "4202", "name": "Brick 4 x 12", "hidden_only": true},
+        {"size": [8, 8], "ldraw": "4201", "name": "Brick 8 x 8", "hidden_only": true},
+        {"size": [8, 16], "ldraw": "4204", "name": "Brick 8 x 16", "hidden_only": true}
       ]
     }
   }

@@ -6,7 +6,7 @@ import { bodyLimit } from "hono/body-limit";
 import { csrf } from "hono/csrf";
 import { HTTPException } from "hono/http-exception";
 import { PipelineError } from "../pipeline/errors.ts";
-import { DEFAULTS, type Options } from "../pipeline/options.ts";
+import { DEFAULTS, MAX_SIZE, MIN_SIZE, type Options } from "../pipeline/options.ts";
 import { type Up, UPS } from "../pipeline/voxelize.ts";
 import type { Job, Jobs } from "./jobs.ts";
 import { cleanPhoto } from "./photo.ts";
@@ -33,7 +33,7 @@ function readOptions(raw: Record<string, unknown>): Options {
   if (!UPS.includes(up)) throw new PipelineError(`up must be one of ${UPS.join(", ")}.`);
   return {
     ...DEFAULTS, up, hollow: raw.hollow === true || raw.hollow === "true",
-    size: num("size", 16, 64, true), shell: num("shell", 1, 6, true), yaw: num("yaw", -360, 360, false),
+    size: num("size", MIN_SIZE, MAX_SIZE, true), shell: num("shell", 1, 6, true), yaw: num("yaw", -360, 360, false),
   };
 }
 

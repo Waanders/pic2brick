@@ -1,7 +1,7 @@
 /**
  * Stage 2: mesh to solid, colored voxels.
  *
- * Occupancy is computed on a grid SUB times finer in each axis. A fine point is inside
+ * Occupancy is computed on a grid a few times finer in each axis (see subdivisions). A fine point is inside
  * when signed ray crossings along at least two of three axes agree. Rays that do not close
  * (holes in the mesh) abstain. Regions fully enclosed by surface are filled as well, so the
  * result is solid. A cell is filled when half of it is inside, and thin features that this
@@ -10,10 +10,12 @@
 import { PipelineError } from "./errors.ts";
 import { at, cellCount, coords, count, dilate, type Dims, exposed, inside as within, label, type Mask, MinHeap, SIX } from "./grid.ts";
 import { bounds, colorAt, type Matrix, type Mesh, multiply, transform } from "./mesh.ts";
+import { MAX_SIZE } from "./options.ts";
 import { linearToLab, type Palette, type Triple } from "./palette.ts";
 import { BRICK_MM, STUD_MM } from "./units.ts";
 
-const SUB = 4;
+/** How many fine cells per cell and axis. Fewer for large models, which keeps memory near 1.5 GB. */
+const subdivisions = (size: number) => (size <= 128 ? 4 : size <= 170 ? 3 : 2);
 /** Special values in a color grid: no cell here, or a hidden cell that may have any color. */
 export const EMPTY = -1, FREE = -2;
 
@@ -34,7 +36,7 @@ export interface VoxelModel {
 }
 
 /** Adds +1 (inside), -1 (outside) or 0 (unknown) to every fine cell center, using rays along one axis. */
-function vote(mesh: Mesh, d: Dims, axis: number, votes: Int8Array): void {
+function vote(mesh: Mesh, d: Dims, axis: number, votes: Int8Array, SUB: number): void {
   const u = axis === 0 ? 1 : 0, v = axis === 2 ? 1 : 2;
   const step = [1, d[0], d[0] * d[1]];
   const nu = d[u], nv = d[v], nw = d[axis], su = step[u], sv = step[v], sw = step[axis];
@@ -139,7 +141,7 @@ function enclosedBy(surface: Mask, d: Dims): Mask {
   return seen;
 }
 
-function blockMean(fine: Mask, f: Dims, d: Dims): Float32Array {
+function blockMean(fine: Mask, f: Dims, d: Dims, SUB: number): Float32Array {
   const out = new Float32Array(d[0] * d[1] * d[2]);
   for (let z = 0, i = 0; z < f[2]; z++)
     for (let y = 0; y < f[1]; y++)
@@ -281,7 +283,8 @@ export interface VoxelOptions { up?: Up; yaw?: number }
 
 /** size is the longest side of the model, in studs (1 stud = 8 mm), on any axis. */
 export function voxelize(mesh: Mesh, size: number, palette: Palette, { up = "auto", yaw = 0 }: VoxelOptions = {}): VoxelModel {
-  if (!(size >= 4 && size <= 96)) throw new PipelineError("Target size must be between 4 and 96 studs.");
+  if (!(size >= 4 && size <= MAX_SIZE)) throw new PipelineError(`Target size must be between 4 and ${MAX_SIZE} studs.`);
+  const SUB = subdivisions(size);
   const warnings: string[] = [];
   const turn = TO_Z[up === "auto" ? (mesh.yUp ? "y" : "z") : up]; // glTF defines +Y as up
   const a = (yaw * Math.PI) / 180;
@@ -298,7 +301,7 @@ export function voxelize(mesh: Mesh, size: number, palette: Palette, { up = "aut
 
   const fine = dims.map((n) => n * SUB) as Triple;
   const votes = new Int8Array(fine[0] * fine[1] * fine[2]);
-  for (let axis = 0; axis < 3; axis++) vote(gridMesh, fine, axis, votes);
+  for (let axis = 0; axis < 3; axis++) vote(gridMesh, fine, axis, votes, SUB);
   const solid = new Uint8Array(votes.length), surface = new Uint8Array(votes.length);
   for (let i = 0; i < solid.length; i++) solid[i] = +(votes[i] > 0);
   // 10 samples per unit of fine-cell area, SUB^2 of those per cell face.
@@ -315,9 +318,9 @@ export function voxelize(mesh: Mesh, size: number, palette: Palette, { up = "aut
   if (added > 0.05 * Math.max(total, 1))
     warnings.push("The mesh has internal cavities or holes. Enclosed spaces were filled to make it solid.");
 
-  const half = Uint8Array.from(blockMean(solid, fine, dims), (f) => +(f >= 0.5));
+  const half = Uint8Array.from(blockMean(solid, fine, dims, SUB), (f) => +(f >= 0.5));
   for (let i = 0; i < solid.length; i++) solid[i] |= surface[i];
-  const filled = rescueThin(half, blockMean(solid, fine, dims), dims);
+  const filled = rescueThin(half, blockMean(solid, fine, dims, SUB), dims);
   if (!count(filled)) throw new PipelineError("Nothing solid was left after voxelizing. Try a larger size.");
 
   const { labels, sizes } = label(filled, dims);

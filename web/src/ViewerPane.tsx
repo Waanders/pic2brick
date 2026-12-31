@@ -1,4 +1,4 @@
-import { Minus, Plus, Scan } from "lucide-react";
+import { Box, Minus, Plus, Scan } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { fileUrl } from "./api";
 import type { Result } from "./types";
@@ -15,6 +15,7 @@ export function ViewerPane({ meshJob, result, perLayer, highlight, shapeNote, pr
   const viewer = useRef<Viewer | null>(null);
   const [mode, setMode] = useState<Mode>("bricks");
   const [layer, setLayer] = useState(1);
+  const [wire, setWire] = useState(false);
   const [problem, setProblem] = useState("");
   const layers = result?.stats.layers ?? 0;
 
@@ -41,6 +42,7 @@ export function ViewerPane({ meshJob, result, perLayer, highlight, shapeNote, pr
   useEffect(() => { viewer.current?.setMode(mode); }, [mode]);
   useEffect(() => { viewer.current?.setLayer(layer || Infinity); }, [layer]);
   useEffect(() => { viewer.current?.setShowSupport(highlight); }, [highlight, result]);
+  useEffect(() => { viewer.current?.setWireframe(wire); }, [wire, result, meshJob]);
 
   const count = perLayer[layer - 1] ?? 0;
   return (
@@ -53,7 +55,10 @@ export function ViewerPane({ meshJob, result, perLayer, highlight, shapeNote, pr
             <button aria-pressed={mode === "bricks"} onClick={() => setMode("bricks")}>Bricks</button>
             <button aria-pressed={mode === "mesh"} onClick={() => setMode("mesh")}>3D shape</button>
           </div>
-          <button className="btn icon reset" aria-label="Reset view" title="Reset view" onClick={() => viewer.current?.resetView()}><Scan size={16} aria-hidden /></button>
+          <div className="tools">
+            <button className="btn icon" aria-label="Wireframe" title="Wireframe" aria-pressed={wire} onClick={() => setWire(!wire)}><Box size={16} aria-hidden /></button>
+            <button className="btn icon" aria-label="Reset view" title="Reset view" onClick={() => viewer.current?.resetView()}><Scan size={16} aria-hidden /></button>
+          </div>
         </>
       )}
       {progress ? <div className={`float progress-card${meshJob ? "" : " center"}`}>{progress}</div>

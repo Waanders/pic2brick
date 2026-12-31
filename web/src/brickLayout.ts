@@ -1,14 +1,25 @@
 import type { Brick, Result } from "./types";
 
-/** Bricks of one footprint, ordered by layer, so "show up to layer n" is just a draw count. */
-export interface Batch { w: number; d: number; bricks: Brick[]; upTo: number[] }
+/**
+ * Bricks of one footprint, ordered by layer, so "show up to layer n" is just a draw count.
+ * seen and buried split the same bricks: a buried brick has a neighbor on every face of every
+ * cell, so it only needs drawing while its layer is the top one.
+ */
+export interface Batch {
+  w: number; d: number;
+  bricks: Brick[]; upTo: number[];
+  seen: Brick[]; seenUpTo: number[];
+  buried: Brick[]; buriedUpTo: number[];
+}
 /** Stud positions as flat [x, y, z, index in `bricks`, ...] with the running count per layer. */
 export interface Studs { data: Int32Array; upTo: number[] }
 export interface BrickLayout {
   bricks: Brick[]; // by layer
   batches: Batch[];
   open: Studs;     // studs nothing sits on: visible as soon as their layer is
-  covered: Studs;  // studs under another brick: only drawn while their layer is the top one
+  /** Studs of one layer that sit under another brick: only drawn while that layer is the top one. Same format as Studs.data. */
+  coveredAt(z: number): Int32Array;
+  mostCovered: number; // the largest number coveredAt can return
   perLayer: number[];
 }
 
@@ -20,33 +31,55 @@ function running(layers: number, zs: Iterable<number>): number[] {
 }
 
 export function layOut(r: Pick<Result, "shape" | "bricks">): BrickLayout {
-  const [nx, ny, nz] = r.shape;
+  const [nx, ny, nz] = r.shape, area = nx * ny;
   const at = (x: number, y: number, z: number) => x + nx * (y + ny * z);
-  const filled = new Uint8Array(nx * ny * nz);
+  const filled = new Uint8Array(area * nz);
   const sorted = [...r.bricks].sort((a, b) => a.z - b.z);
-  const groups = new Map<string, Brick[]>();
-  for (const b of sorted) {
-    const key = `${b.w}x${b.d}`;
-    if (!groups.has(key)) groups.set(key, []);
-    groups.get(key)!.push(b);
-    for (let x = b.x; x < b.x + b.w; x++) for (let y = b.y; y < b.y + b.d; y++) filled[at(x, y, b.z)] = 1;
-  }
-  const open: number[] = [], covered: number[] = [];
-  for (const [i, b] of sorted.entries())
+  for (const b of sorted) for (let y = b.y; y < b.y + b.d; y++) filled.fill(1, at(b.x, y, b.z), at(b.x + b.w, y, b.z));
+  const perLayer = new Array<number>(nz).fill(0), covered = new Array<number>(nz).fill(0), open: number[] = [];
+  const groups = new Map<string, { all: Brick[]; seen: Brick[]; buried: Brick[] }>();
+  for (const [i, b] of sorted.entries()) {
+    const roof = b.z + 1 < nz;
+    let enclosed = roof && b.z > 0;
     for (let x = b.x; x < b.x + b.w; x++)
-      for (let y = b.y; y < b.y + b.d; y++)
-        (b.z + 1 < nz && filled[at(x, y, b.z + 1)] ? covered : open).push(x, y, b.z, i);
-  const studs = (a: number[]): Studs => ({
-    data: Int32Array.from(a),
-    upTo: running(nz, a.filter((_, i) => i % 4 === 2)),
-  });
-  const perLayer = new Array<number>(nz).fill(0);
-  for (const b of sorted) perLayer[b.z]++;
+      for (let y = b.y; y < b.y + b.d; y++) {
+        const c = at(x, y, b.z);
+        if (roof && filled[c + area]) covered[b.z]++;
+        else { open.push(x, y, b.z, i); enclosed = false; }
+        enclosed &&= filled[c - area] === 1;
+      }
+    // The sides: only the cells along the rim have neighbors outside the brick.
+    for (let x = b.x; enclosed && x < b.x + b.w; x++)
+      enclosed = b.y > 0 && b.y + b.d < ny && filled[at(x, b.y - 1, b.z)] === 1 && filled[at(x, b.y + b.d, b.z)] === 1;
+    for (let y = b.y; enclosed && y < b.y + b.d; y++)
+      enclosed = b.x > 0 && b.x + b.w < nx && filled[at(b.x - 1, y, b.z)] === 1 && filled[at(b.x + b.w, y, b.z)] === 1;
+    const key = `${b.w}x${b.d}`;
+    if (!groups.has(key)) groups.set(key, { all: [], seen: [], buried: [] });
+    const g = groups.get(key)!;
+    g.all.push(b);
+    (enclosed ? g.buried : g.seen).push(b);
+    perLayer[b.z]++;
+  }
+  const start = [0, ...running(nz, sorted.map((b) => b.z))]; // bricks of layer z are sorted[start[z] .. start[z + 1])
+  const count = (bricks: Brick[]) => running(nz, bricks.map((b) => b.z));
   return {
     bricks: sorted,
-    batches: [...groups.values()].map((bricks) => ({
-      w: bricks[0].w, d: bricks[0].d, bricks, upTo: running(nz, bricks.map((b) => b.z)),
+    batches: [...groups.values()].map(({ all, seen, buried }) => ({
+      w: all[0].w, d: all[0].d, bricks: all, upTo: count(all), seen, seenUpTo: count(seen), buried, buriedUpTo: count(buried),
     })),
-    open: studs(open), covered: studs(covered), perLayer,
+    open: { data: Int32Array.from(open), upTo: running(nz, open.filter((_, i) => i % 4 === 2)) },
+    coveredAt(z) {
+      const out = new Int32Array(4 * (covered[z] ?? 0));
+      let n = 0;
+      for (let i = start[z]; i < start[z + 1]; i++) {
+        const b = sorted[i];
+        for (let x = b.x; x < b.x + b.w; x++)
+          for (let y = b.y; y < b.y + b.d; y++)
+            if (z + 1 < nz && filled[at(x, y, z) + area]) { out.set([x, y, z, i], n); n += 4; }
+      }
+      return out;
+    },
+    mostCovered: Math.max(0, ...covered),
+    perLayer,
   };
 }
